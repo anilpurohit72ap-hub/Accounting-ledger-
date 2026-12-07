@@ -25,7 +25,7 @@ def today() -> date:
 # ---------------- journals ----------------
 @router.get("/journals", response_model=list[JournalOut])
 def list_journals(start: date | None = None, end: date | None = None, source_type: str | None = None,
-                  limit: int = Query(200, le=1000), ctx: OrgCtx = Depends(viewer)):
+                  limit: int = Query(200, ge=1, le=1000), ctx: OrgCtx = Depends(viewer)):
     stmt = (select(JournalEntry).where(JournalEntry.org_id == ctx.org.id)
             .options(selectinload(JournalEntry.lines).selectinload(JournalLine.account))
             .order_by(JournalEntry.date.desc(), JournalEntry.id.desc()).limit(limit))

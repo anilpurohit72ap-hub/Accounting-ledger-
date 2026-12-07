@@ -83,7 +83,8 @@ def test_india_gst_intra_vs_inter_state(india):
     assert b["lines"][0]["tax_detail"] == {"output_igst": "1800.00"}
     assert b["place_of_supply"] == "29"
 
-    vend = india.ok("post", "/contacts", {"kind": "vendor", "name": "Mumbai Supplies", "country": "IN", "state_code": "27"})
+    vend = india.ok("post", "/contacts", {"kind": "vendor", "name": "Mumbai Supplies", "country": "IN",
+                                           "state_code": "27", "tax_id": "27AAACR5055K1Z5"})
     india.ok("post", "/bills?post=true", {"contact_id": vend["id"], "issue_date": "2026-05-04", "lines": [
         {"description": "Laptop repair", "quantity": "1", "unit_price": "5000", "tax_rate_id": gst18["id"]}]})
 

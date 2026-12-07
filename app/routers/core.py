@@ -1,5 +1,5 @@
 """Auth, organizations, members, accounts, tax rates, contacts, metadata."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -134,10 +134,10 @@ def add_member(body: MemberIn, ctx: OrgCtx = Depends(admin)):
 
 
 @router.get("/orgs/{org_id}/audit-log")
-def audit_log(limit: int = 100, ctx: OrgCtx = Depends(admin)):
+def audit_log(limit: int = Query(100, ge=1, le=1000), ctx: OrgCtx = Depends(admin)):
     rows = ctx.db.execute(select(AuditLog, User.email).outerjoin(User, User.id == AuditLog.user_id)
                           .where(AuditLog.org_id == ctx.org.id)
-                          .order_by(AuditLog.id.desc()).limit(min(limit, 1000))).all()
+                          .order_by(AuditLog.id.desc()).limit(limit)).all()
     return [{"id": a.id, "at": a.at, "user": email, "action": a.action, "entity": a.entity,
              "entity_id": a.entity_id, "detail": a.detail} for a, email in rows]
 

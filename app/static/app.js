@@ -285,11 +285,11 @@ async function viewDoc(path, id) {
     if (["open", "partial", "paid"].includes(d.status)) actions.push(`<button class="danger" id="void">Void</button>`);
   }
   actions.push(`<button onclick="window.print()">Print / PDF</button>`);
-  const title = isBill ? "Bill" : IN && o.tax_id ? "Tax Invoice" : "Invoice";
+  const title = d.status === "draft" ? `Draft ${isBill ? "bill" : "invoice"}` : isBill ? "Bill" : IN && o.tax_id ? "Tax Invoice" : "Invoice";
   shell(path, `<div class="toolbar"><a href="#/${path}">← ${isBill ? "Bills" : "Invoices"}</a><span class="grow"></span>${actions.join("")}</div>
     <div class="panel">
       <div class="doc-head">
-        <div><h1 style="margin-bottom:.25rem">${title} ${esc(d.number)}</h1>${statusBadge(d)}
+        <div><h1 style="margin-bottom:.25rem">${title}${d.status === "draft" ? "" : ` ${esc(d.number)}`}</h1>${statusBadge(d)}
           <div class="who" style="margin-top:.75rem"><b>${esc(isBill ? c.name : o.name)}</b>
 ${esc(isBill ? c.address || "" : o.address || "")}
 ${esc(isBill ? (c.tax_id ? (IN ? "GSTIN: " : "Tax ID: ") + c.tax_id : "") : o.tax_id ? (IN ? "GSTIN: " : "EIN: ") + o.tax_id : "")}</div></div>

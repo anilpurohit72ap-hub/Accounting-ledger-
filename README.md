@@ -9,7 +9,7 @@ One login can manage several businesses, and each business keeps its own isolate
 |---|---|
 | **Ledger** | Double-entry journal with enforced debits = credits, integer minor-unit money (no float errors), reversals instead of deletes, period lock (closing date) |
 | **Chart of accounts** | Country templates: US small-business chart and an India Schedule III-style chart (Sundry Debtors/Creditors, Input/Output CGST/SGST/IGST, TDS) |
-| **Invoices & bills** | Draft → approve → partial/paid → void lifecycle, multiple lines, due dates, printable/PDF invoice ("Tax Invoice" with GSTIN, HSN/SAC and place of supply for India) |
+| **Invoices & bills** | Draft → approve (gap-free numbers are given only on approval, as GST requires) → partial/paid → void lifecycle, multiple lines, due dates, printable/PDF invoice ("Tax Invoice" with GSTIN, HSN/SAC and place of supply for India) |
 | **India GST** | Automatic CGST+SGST (intra-state) vs IGST (inter-state/export) from place of supply, GSTIN validation, input tax credit on bills, sales and purchase registers (basis for GSTR-1 and ITC reconciliation) |
 | **US sales tax** | Custom rates per jurisdiction; tax on invoices is posted to Sales Tax Payable, and tax paid on bills is added to the expense |
 | **Multi-currency** | Invoice or bill in USD/EUR/GBP/…; amounts converted to base currency; **realized FX gain/loss** posted on payment |

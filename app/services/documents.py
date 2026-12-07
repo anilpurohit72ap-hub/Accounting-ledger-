@@ -2,12 +2,14 @@
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Account, Contact, Document, DocumentLine, Organization, Payment, TaxRate
 from ..money import convert, to_minor
+from .localization import IN_STATES
 from .ledger import Line, LedgerError, audit, next_number, post_entry, reverse_entry, system_account
 from .tax import tax_components
 
@@ -30,20 +32,46 @@ def default_place_of_supply(org: Organization, contact: Contact) -> str | None:
     return contact.state_code or org.state_code
 
 
-def _build_lines(db: Session, org: Organization, doc: Document, lines_in: list[dict]) -> None:
+MAX_MINOR = 10**15  # 10 trillion in currency units: far above any real document, well inside BIGINT
+CONTROL_SUBTYPES = {"bank", "receivable", "payable", "tax"}
+
+
+def _validate_place_of_supply(org: Organization, pos: str | None) -> str | None:
+    if org.country != "IN":
+        return None
+    if pos is not None and pos not in IN_STATES:
+        raise LedgerError(f"Place of supply '{pos}' is not a valid GST state code")
+    return pos
+
+
+def _resolve_currency(org: Organization, contact: Contact, currency: str | None, rate) -> tuple[str, Decimal]:
+    currency = (currency or contact.currency or org.base_currency).upper()
+    if currency == org.base_currency:
+        return currency, Decimal(1)
+    if not rate:
+        raise LedgerError(f"exchange_rate is required for {currency} (base currency is {org.base_currency})")
+    rate = Decimal(str(rate))
+    if rate <= 0:
+        raise LedgerError("exchange_rate must be positive")
+    return currency, rate
+
+
+def _build_lines(db: Session, org: Organization, doc: Document, lines_in: list[dict], contact: Contact) -> None:
     if not lines_in:
         raise LedgerError("At least one line is required")
     default_key = "sales" if doc.doc_type == "invoice" else "expenses"
     default_account = system_account(db, org.id, default_key)
     allowed_types = {"income"} if doc.doc_type == "invoice" else {"expense", "asset"}
 
-    doc.lines.clear()
+    new_lines: list[DocumentLine] = []
     subtotal = tax_total = 0
     for pos, li in enumerate(lines_in, start=1):
         qty = Decimal(str(li["quantity"]))
         price = Decimal(str(li["unit_price"]))
-        if qty <= 0 or price < 0:
+        if not qty.is_finite() or not price.is_finite() or qty <= 0 or price < 0:
             raise LedgerError(f"Line {pos}: quantity must be > 0 and price >= 0")
+        if qty * price * 100 > MAX_MINOR:
+            raise LedgerError(f"Line {pos}: amount is too large")
         account = default_account
         if li.get("account_id"):
             account = db.get(Account, li["account_id"])
@@ -51,15 +79,24 @@ def _build_lines(db: Session, org: Organization, doc: Document, lines_in: list[d
                 raise LedgerError(f"Line {pos}: account not found")
             if account.type not in allowed_types:
                 raise LedgerError(f"Line {pos}: account '{account.name}' must be of type {'/'.join(sorted(allowed_types))}")
+            if account.subtype in CONTROL_SUBTYPES or account.system_key in ("ar", "ap"):
+                raise LedgerError(f"Line {pos}: '{account.name}' is a control account; use a journal entry or payment instead")
+        if not account.is_active:
+            raise LedgerError(f"Line {pos}: account '{account.name}' is inactive")
         tax_rate = None
         if li.get("tax_rate_id"):
             tax_rate = db.get(TaxRate, li["tax_rate_id"])
             if tax_rate is None or tax_rate.org_id != org.id:
                 raise LedgerError(f"Line {pos}: tax rate not found")
+            if not tax_rate.is_active:
+                raise LedgerError(f"Line {pos}: tax rate '{tax_rate.name}' is inactive")
         net = to_minor(qty * price)
         comps = tax_components(org, tax_rate, net, doc.doc_type, doc.place_of_supply)
+        if comps and doc.doc_type == "bill" and tax_rate.kind == "gst" and not contact.tax_id and contact.country == "IN":
+            raise LedgerError(f"Line {pos}: '{contact.name}' has no GSTIN. Unregistered vendors cannot charge GST, "
+                              "so no input tax credit can be claimed. Add their GSTIN or remove the tax.")
         tax_amt = sum(comps.values())
-        doc.lines.append(DocumentLine(
+        new_lines.append(DocumentLine(
             position=pos, description=li["description"], hsn_sac=li.get("hsn_sac"),
             quantity=qty, unit_price=price, account_id=account.id,
             tax_rate_id=tax_rate.id if tax_rate else None,
@@ -67,53 +104,71 @@ def _build_lines(db: Session, org: Organization, doc: Document, lines_in: list[d
         ))
         subtotal += net
         tax_total += tax_amt
+    doc.lines[:] = new_lines
     doc.subtotal, doc.tax_total, doc.total = subtotal, tax_total, subtotal + tax_total
 
 
+def _lines_as_input(doc: Document) -> list[dict]:
+    return [{"description": ln.description, "hsn_sac": ln.hsn_sac, "quantity": ln.quantity,
+             "unit_price": ln.unit_price, "account_id": ln.account_id, "tax_rate_id": ln.tax_rate_id}
+            for ln in doc.lines]
+
+
 def create_document(db: Session, org: Organization, doc_type: str, data: dict, user_id: int) -> Document:
+    """Create a draft. Drafts get a temporary number; the real, gap-free number is assigned on approval."""
     contact = _load_contact(db, org, data["contact_id"], doc_type)
-    currency = (data.get("currency") or contact.currency or org.base_currency).upper()
-    rate = Decimal(str(data.get("exchange_rate") or 1))
-    if currency == org.base_currency:
-        rate = Decimal(1)
-    elif not data.get("exchange_rate"):
-        raise LedgerError(f"exchange_rate is required for {currency} (base currency is {org.base_currency})")
-    if rate <= 0:
-        raise LedgerError("exchange_rate must be positive")
+    currency, rate = _resolve_currency(org, contact, data.get("currency"), data.get("exchange_rate"))
     issue = data["issue_date"]
     doc = Document(
-        org_id=org.id, doc_type=doc_type, number=next_number(db, org, doc_type),
+        org_id=org.id, doc_type=doc_type, number=f"DRAFT-{uuid4().hex[:12]}",
         reference=data.get("reference"), contact_id=contact.id, issue_date=issue,
         due_date=data.get("due_date") or issue + timedelta(days=30),
         currency=currency, exchange_rate=rate,
-        place_of_supply=data.get("place_of_supply") or default_place_of_supply(org, contact),
+        place_of_supply=_validate_place_of_supply(
+            org, data.get("place_of_supply") or default_place_of_supply(org, contact)),
         notes=data.get("notes"), status="draft",
     )
     if doc.due_date < doc.issue_date:
         raise LedgerError("Due date cannot be before issue date")
-    _build_lines(db, org, doc, data["lines"])
+    _build_lines(db, org, doc, data["lines"], contact)
     db.add(doc)
     db.flush()
+    doc.number = f"DRAFT-{doc.id}"
     audit(db, org.id, user_id, "create", doc_type, doc.id, {"number": doc.number})
     return doc
 
 
 def update_draft(db: Session, org: Organization, doc: Document, data: dict, user_id: int) -> Document:
+    _lock(db, doc)
     if doc.status != "draft":
         raise LedgerError("Only drafts can be edited; void and re-issue instead")
+    contact = doc.contact
     if data.get("contact_id") and data["contact_id"] != doc.contact_id:
         contact = _load_contact(db, org, data["contact_id"], doc.doc_type)
-        doc.contact_id = contact.id
+        doc.contact_id, doc.contact = contact.id, contact
         doc.place_of_supply = default_place_of_supply(org, contact)
-    for field in ("reference", "issue_date", "due_date", "notes", "place_of_supply"):
+        doc.currency, doc.exchange_rate = _resolve_currency(org, contact, None, data.get("exchange_rate"))
+    elif data.get("exchange_rate") and doc.currency != org.base_currency:
+        doc.currency, doc.exchange_rate = _resolve_currency(org, contact, doc.currency, data["exchange_rate"])
+    for field in ("reference", "issue_date", "due_date", "notes"):
         if data.get(field) is not None:
             setattr(doc, field, data[field])
-    if data.get("exchange_rate") and doc.currency != org.base_currency:
-        doc.exchange_rate = Decimal(str(data["exchange_rate"]))
-    if data.get("lines"):
-        _build_lines(db, org, doc, data["lines"])
+    if data.get("place_of_supply") is not None:
+        doc.place_of_supply = data["place_of_supply"]
+    doc.place_of_supply = _validate_place_of_supply(org, doc.place_of_supply)
+    if doc.due_date < doc.issue_date:
+        raise LedgerError("Due date cannot be before issue date")
+    # Always rebuild: tax depends on the contact and place of supply, not just on the lines.
+    _build_lines(db, org, doc, data.get("lines") or _lines_as_input(doc), contact)
     audit(db, org.id, user_id, "update", doc.doc_type, doc.id)
     return doc
+
+
+def _reversal_date(org: Organization, original: date) -> date:
+    """Reverse on the original date if that period is open; otherwise on the first open day (or today)."""
+    if org.lock_date and original <= org.lock_date:
+        return max(date.today(), org.lock_date + timedelta(days=1))
+    return original
 
 
 def post_document(db: Session, org: Organization, doc: Document, user_id: int) -> Document:
@@ -123,6 +178,8 @@ def post_document(db: Session, org: Organization, doc: Document, user_id: int) -
         raise LedgerError(f"Document is already {doc.status}")
     if doc.total <= 0:
         raise LedgerError("Cannot post a document with a zero total")
+    draft_number = doc.number
+    doc.number = next_number(db, org, doc.doc_type)  # assigned on approval => no gaps from deleted drafts
     rate = doc.exchange_rate
     is_invoice = doc.doc_type == "invoice"
 
@@ -164,7 +221,8 @@ def post_document(db: Session, org: Organization, doc: Document, user_id: int) -
     doc.journal_entry_id = entry.id
     doc.total_base = control_base
     doc.status = "open"
-    audit(db, org.id, user_id, "post", doc.doc_type, doc.id, {"journal": entry.number})
+    audit(db, org.id, user_id, "post", doc.doc_type, doc.id,
+          {"number": doc.number, "draft": draft_number, "journal": entry.number})
     return doc
 
 
@@ -178,7 +236,7 @@ def void_document(db: Session, org: Organization, doc: Document, user_id: int, o
         raise LedgerError("Void the payments on this document first")
     from ..models import JournalEntry
     entry = db.get(JournalEntry, doc.journal_entry_id)
-    reverse_entry(db, org, entry, user_id=user_id, on_date=on_date or doc.issue_date,
+    reverse_entry(db, org, entry, user_id=user_id, on_date=on_date or _reversal_date(org, doc.issue_date),
                   memo=f"Void {doc.number}")
     doc.status = "void"
     audit(db, org.id, user_id, "void", doc.doc_type, doc.id)
@@ -272,7 +330,8 @@ def void_payment(db: Session, org: Organization, payment: Payment, user_id: int)
         raise LedgerError("Payment is already void")
     from ..models import JournalEntry
     entry = db.get(JournalEntry, payment.journal_entry_id)
-    reverse_entry(db, org, entry, user_id=user_id, on_date=payment.date, memo=f"Void {payment.number}")
+    reverse_entry(db, org, entry, user_id=user_id, on_date=_reversal_date(org, payment.date),
+                  memo=f"Void {payment.number}")
     doc = payment.document
     doc.amount_paid -= payment.amount
     doc.amount_paid_base -= payment.applied_base

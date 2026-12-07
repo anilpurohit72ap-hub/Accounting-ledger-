@@ -3,10 +3,10 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from ..models import Account, AuditLog, JournalEntry, JournalLine, Organization
+from ..models import Account, AuditLog, Contact, JournalEntry, JournalLine, Organization
 
 
 class LedgerError(ValueError):
@@ -22,6 +22,8 @@ class Line:
     contact_id: int | None = None
     fc_amount: int | None = None
 
+
+MAX_MINOR = 10**15  # per line; keeps every sum far inside a 64-bit BIGINT
 
 PREFIX = {"invoice": "INV", "bill": "BILL", "journal": "JE", "payment": "PAY"}
 
@@ -84,6 +86,15 @@ def post_entry(
     total_cr = sum(ln.credit for ln in lines)
     if total_dr != total_cr:
         raise LedgerError(f"Entry is unbalanced: debits {total_dr / 100:.2f} != credits {total_cr / 100:.2f}")
+
+    if any(ln.debit > MAX_MINOR or ln.credit > MAX_MINOR for ln in lines):
+        raise LedgerError("Amount is too large")
+    contact_ids = {ln.contact_id for ln in lines if ln.contact_id}
+    if contact_ids:
+        found = db.execute(select(func.count()).select_from(Contact).where(
+            Contact.id.in_(contact_ids), Contact.org_id == org.id)).scalar_one()
+        if found != len(contact_ids):
+            raise LedgerError("One or more contacts do not exist in this organization")
 
     account_ids = {ln.account_id for ln in lines}
     accounts = db.execute(

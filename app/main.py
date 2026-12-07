@@ -1,3 +1,4 @@
+from decimal import InvalidOperation
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -32,6 +33,10 @@ def create_app(create_tables: bool = True) -> FastAPI:
     @app.exception_handler(LedgerError)
     async def ledger_error(_: Request, exc: LedgerError):
         return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @app.exception_handler(InvalidOperation)
+    async def bad_number(_: Request, exc: InvalidOperation):
+        return JSONResponse(status_code=400, content={"detail": "Number is out of range"})
 
     @app.exception_handler(IntegrityError)
     async def integrity_error(_: Request, exc: IntegrityError):

@@ -4,7 +4,7 @@ from datetime import date
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Account, Contact, Document, JournalEntry, JournalLine, Organization
+from ..models import Account, Contact, Document, JournalEntry, JournalLine, Organization, Payment
 from ..money import convert, from_minor
 from .localization import IN_STATES
 
@@ -156,15 +156,26 @@ BUCKETS = [("current", None, 0), ("1-30", 1, 30), ("31-60", 31, 60), ("61-90", 6
 
 
 def aging(db: Session, org: Organization, doc_type: str, as_of: date) -> dict:
-    """Outstanding receivables/payables by days past due (base currency)."""
+    """Outstanding receivables/payables by days past due (base currency), as they stood on `as_of`.
+
+    Only payments dated on or before `as_of` count, so a past date shows the historical position.
+    Voided payments are ignored entirely (their reversal shares the payment date).
+    """
     docs = db.execute(
         select(Document).where(Document.org_id == org.id, Document.doc_type == doc_type,
-                               Document.status.in_(("open", "partial")), Document.issue_date <= as_of)
+                               Document.status.in_(("open", "partial", "paid")), Document.issue_date <= as_of)
     ).scalars().all()
+    paid_by_doc = dict(db.execute(
+        select(Payment.document_id, func.coalesce(func.sum(Payment.applied_base), 0))
+        .where(Payment.org_id == org.id, Payment.status == "posted", Payment.date <= as_of)
+        .group_by(Payment.document_id)
+    ).all())
     by_contact: dict[int, dict] = {}
     totals = {b[0]: 0 for b in BUCKETS}
     for d in docs:
-        outstanding = d.total_base - d.amount_paid_base
+        outstanding = d.total_base - int(paid_by_doc.get(d.id, 0))
+        if outstanding <= 0:
+            continue
         days = (as_of - d.due_date).days
         bucket = next(name for name, lo, hi in BUCKETS
                       if (lo is None and days <= 0) or (lo is not None and days >= lo and (hi is None or days <= hi)))
