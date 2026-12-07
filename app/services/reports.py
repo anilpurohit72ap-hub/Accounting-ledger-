@@ -17,7 +17,10 @@ def fiscal_year_start(org: Organization, as_of: date) -> date:
     return date(as_of.year if as_of.month >= m else as_of.year - 1, m, 1)
 
 
-def _sums(db: Session, org_id: int, start: date | None = None, end: date | None = None) -> dict[int, tuple[int, int]]:
+def _sums(db: Session, org_id: int, start: date | None = None, end: date | None = None,
+          exclude_closing: bool = False) -> dict[int, tuple[int, int]]:
+    """Debit and credit totals per account. Profit and loss excludes year-end closing entries,
+    which would otherwise zero the closed year's income and expenses."""
     stmt = (
         select(JournalLine.account_id, func.coalesce(func.sum(JournalLine.debit), 0),
                func.coalesce(func.sum(JournalLine.credit), 0))
@@ -25,6 +28,8 @@ def _sums(db: Session, org_id: int, start: date | None = None, end: date | None 
         .where(JournalEntry.org_id == org_id)
         .group_by(JournalLine.account_id)
     )
+    if exclude_closing:
+        stmt = stmt.where(JournalEntry.source_type != "year_end")
     if start:
         stmt = stmt.where(JournalEntry.date >= start)
     if end:
@@ -73,7 +78,7 @@ def _net_income(db: Session, org: Organization, start: date | None, end: date | 
 
 
 def profit_and_loss(db: Session, org: Organization, start: date, end: date) -> dict:
-    sums = _sums(db, org.id, start, end)
+    sums = _sums(db, org.id, start, end, exclude_closing=True)
     income, cogs, expenses = [], [], []
     ti = tc = te = 0
     for a in _accounts(db, org.id):

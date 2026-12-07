@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from ..deps import OrgCtx, accountant, viewer
+from ..deps import OrgCtx, accountant, admin, viewer
 from ..models import Account, BankRule, BankStatementLine, Contact, Document, InventoryMovement, Item, JournalEntry, JournalLine, Payment, RecurringInvoice, TaxRate
 from ..money import from_minor, to_minor
 from ..schemas import (
@@ -15,7 +15,7 @@ from ..schemas import (
     QuoteStatusIn, RecurringIn, RecurringOut, StockAdjustIn, doc_out, journal_out, payment_out,
 )
 from ..services import documents as docs
-from ..services import banking, inventory, recurring, reports
+from ..services import banking, compliance, inventory, recurring, reports
 from ..services.email import send_document_email, smtp_configured
 from ..services.ledger import Line, LedgerError, audit, post_entry, reverse_entry
 
@@ -68,7 +68,7 @@ def get_journal(jid: int, ctx: OrgCtx = Depends(viewer)):
 @router.post("/journals/{jid}/reverse", response_model=JournalOut)
 def reverse_journal(jid: int, on_date: date | None = None, ctx: OrgCtx = Depends(accountant)):
     je = _journal(ctx, jid)
-    if je.source_type != "manual":
+    if je.source_type not in ("manual", "year_end", "bank"):
         raise LedgerError("System-generated entries are reversed by voiding their invoice, bill or payment")
     rev = reverse_entry(ctx.db, ctx.org, je, user_id=ctx.user.id, on_date=on_date)
     audit(ctx.db, ctx.org.id, ctx.user.id, "reverse", "journal", je.id, {"reversal": rev.number})
@@ -517,3 +517,41 @@ def r_aging(type: str = Query("invoice", pattern="^(invoice|bill)$"), as_of: dat
 def r_tax_summary(start: date | None = None, end: date | None = None, ctx: OrgCtx = Depends(viewer)):
     end = end or today()
     return reports.tax_summary(ctx.db, ctx.org, start or end.replace(day=1), end)
+
+
+# ---------------- compliance ----------------
+@router.get("/reports/gstr1")
+def r_gstr1(period: str = Query(..., pattern=r"^\d{4}-\d{2}$"), ctx: OrgCtx = Depends(viewer)):
+    return compliance.gstr1(ctx.db, ctx.org, period)
+
+
+@router.get("/reports/gstr3b")
+def r_gstr3b(period: str = Query(..., pattern=r"^\d{4}-\d{2}$"), ctx: OrgCtx = Depends(viewer)):
+    return compliance.gstr3b(ctx.db, ctx.org, period)
+
+
+@router.get("/invoices/{did}/einvoice")
+def r_einvoice(did: int, ctx: OrgCtx = Depends(viewer)):
+    d = ctx.db.get(Document, did)
+    if not d or d.org_id != ctx.org.id:
+        raise HTTPException(404, "Invoice not found")
+    return compliance.einvoice_json(ctx.db, ctx.org, d)
+
+
+@router.get("/reports/1099")
+def r_1099(year: int = Query(..., ge=2000, le=2100), threshold: Decimal | None = None, ctx: OrgCtx = Depends(viewer)):
+    return compliance.form_1099(ctx.db, ctx.org, year, threshold)
+
+
+@router.get("/reports/cash-flow")
+def r_cash_flow(start: date | None = None, end: date | None = None, ctx: OrgCtx = Depends(viewer)):
+    end = end or today()
+    return compliance.cash_flow(ctx.db, ctx.org, start or reports.fiscal_year_start(ctx.org, end), end)
+
+
+@router.post("/year-end-close", response_model=JournalOut)
+def close_year(fy_end: date, ctx: OrgCtx = Depends(admin)):
+    je = compliance.year_end_close(ctx.db, ctx.org, fy_end, ctx.user.id)
+    ctx.db.commit()
+    ctx.db.refresh(je)
+    return journal_out(je)
