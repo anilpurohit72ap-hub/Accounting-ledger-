@@ -1,17 +1,25 @@
 """Auth, organizations, members, accounts, tax rates, contacts, metadata."""
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+import html
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import OrgCtx, accountant, admin, get_current_user, viewer
-from ..models import Account, AuditLog, Contact, JournalEntry, JournalLine, Membership, Organization, TaxRate, User
+from ..models import Account, AuditLog, LoginFailure, PasswordReset, Contact, JournalEntry, JournalLine, Membership, Organization, TaxRate, User
 from ..money import from_minor
 from ..schemas import (
-    AccountIn, AccountOut, AccountUpdate, ContactIn, ContactOut, LoginIn, MemberIn, MemberOut,
+    AccountIn, AccountOut, AccountUpdate, ChangePasswordIn, ContactIn, ContactOut, ForgotIn, LoginIn, OtpIn, ResetIn,
+    TwoFaDisableIn, MemberIn, MemberOut,
     OrgCreate, OrgOut, OrgUpdate, RegisterIn, TaxRateIn, TaxRateOut, TokenOut, UserOut,
 )
 from ..security import create_token, hash_password, verify_password
+from ..services.crypto import decrypt, encrypt, new_recovery_codes, new_totp_secret, otpauth_uri, sha256, verify_totp
+from ..services.email import send as send_email
 from ..services.ledger import audit
 from ..services.localization import (
     COA, CURRENCIES, DEFAULT_TAX_RATES, STATES, SUPPORTED_COUNTRIES, TAX_KIND_FOR_COUNTRY, validate_tax_id,
@@ -32,23 +40,137 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     email = body.email.lower()
     if db.execute(select(User).where(User.email == email)).scalar_one_or_none():
         raise HTTPException(409, "An account with this email already exists")
-    user = User(email=email, name=body.name, password_hash=hash_password(body.password))
+    user = User(email=email, name=body.name, password_hash=hash_password(body.password), token_version=0)
     db.add(user)
     db.commit()
-    return TokenOut(access_token=create_token(user.id), user=UserOut.model_validate(user))
+    return TokenOut(access_token=create_token(user.id, 0), user=UserOut.model_validate(user))
+
+
+MAX_FAILURES, FAILURE_WINDOW = 5, timedelta(minutes=15)
 
 
 @router.post("/auth/login", response_model=TokenOut)
-def login(body: LoginIn, db: Session = Depends(get_db)):
-    user = db.execute(select(User).where(User.email == body.email.lower())).scalar_one_or_none()
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    email = body.email.lower()
+    since = datetime.now(timezone.utc) - FAILURE_WINDOW
+    recent = db.execute(select(func.count()).select_from(LoginFailure).where(
+        LoginFailure.email == email, LoginFailure.at >= since)).scalar_one()
+    if recent >= MAX_FAILURES:
+        raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes or reset your password.")
+
+    def fail(detail: str = "Invalid email or password"):
+        db.add(LoginFailure(email=email, ip=request.client.host if request.client else None))
+        db.commit()
+        raise HTTPException(401, detail)
+
+    user = db.execute(select(User).where(User.email == email)).scalar_one_or_none()
     if not user or not verify_password(body.password, user.password_hash):
-        raise HTTPException(401, "Invalid email or password")
-    return TokenOut(access_token=create_token(user.id), user=UserOut.model_validate(user))
+        fail()
+    if user.totp_enabled:
+        if not body.otp:
+            raise HTTPException(401, "otp_required")
+        step = verify_totp(decrypt(user.totp_secret), body.otp, user.totp_last_step)
+        if step is not None:
+            user.totp_last_step = step
+        elif sha256(body.otp.strip().lower()) in (user.recovery_codes or []):
+            user.recovery_codes = [c for c in user.recovery_codes if c != sha256(body.otp.strip().lower())]
+        else:
+            fail("Invalid authentication code")
+    db.execute(delete(LoginFailure).where(LoginFailure.email == email))
+    db.commit()
+    return TokenOut(access_token=create_token(user.id, user.token_version), user=UserOut.model_validate(user))
 
 
 @router.get("/auth/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
     return user
+
+
+@router.post("/auth/forgot")
+def forgot_password(body: ForgotIn, db: Session = Depends(get_db)):
+    """Always answers the same way so it cannot be used to discover registered emails."""
+    user = db.execute(select(User).where(User.email == body.email.lower())).scalar_one_or_none()
+    if user:
+        token = secrets.token_urlsafe(32)
+        db.add(PasswordReset(user_id=user.id, token_hash=sha256(token),
+                             expires_at=datetime.now(timezone.utc) + timedelta(hours=1)))
+        db.commit()
+        link = f"{os.getenv('APP_URL', 'http://localhost:8000')}/#/reset?token={token}"
+        send_email(user.email, "Reset your Ledger password",
+                   f"<p>Hello {html.escape(user.name)},</p><p><a href='{link}'>Choose a new password</a>. "
+                   "The link works once, for one hour. If you did not ask for this, ignore this email.</p>",
+                   f"Choose a new password: {link}\nThe link works once, for one hour.")
+    return {"detail": "If that email has an account, a reset link is on its way."}
+
+
+@router.post("/auth/reset")
+def reset_password(body: ResetIn, db: Session = Depends(get_db)):
+    pr = db.execute(select(PasswordReset).where(PasswordReset.token_hash == sha256(body.token))
+                    .with_for_update()).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if not pr or pr.used_at or _aware(pr.expires_at) < now:
+        raise HTTPException(400, "This reset link is invalid or has expired")
+    user = db.get(User, pr.user_id)
+    user.password_hash = hash_password(body.password)
+    user.token_version += 1  # sign out everywhere
+    pr.used_at = now
+    db.execute(delete(LoginFailure).where(LoginFailure.email == user.email))
+    db.commit()
+    return {"detail": "Password changed. Please sign in."}
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)  # SQLite returns naive datetimes
+
+
+@router.post("/auth/change-password", response_model=TokenOut)
+def change_password(body: ChangePasswordIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(400, "Current password is wrong")
+    user.password_hash = hash_password(body.new_password)
+    user.token_version += 1
+    db.commit()
+    return TokenOut(access_token=create_token(user.id, user.token_version), user=UserOut.model_validate(user))
+
+
+@router.post("/auth/logout-all")
+def logout_all(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    user.token_version += 1
+    db.commit()
+    return {"detail": "Signed out on every device"}
+
+
+@router.post("/auth/2fa/setup")
+def twofa_setup(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.totp_enabled:
+        raise HTTPException(400, "Two-step sign-in is already on")
+    secret = new_totp_secret()
+    user.totp_secret = encrypt(secret)
+    db.commit()
+    return {"secret": secret, "otpauth_uri": otpauth_uri(secret, user.email)}
+
+
+@router.post("/auth/2fa/enable")
+def twofa_enable(body: OtpIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.totp_enabled or not user.totp_secret:
+        raise HTTPException(400, "Start set-up first")
+    step = verify_totp(decrypt(user.totp_secret), body.code, None)
+    if step is None:
+        raise HTTPException(400, "That code is not right; check your phone's clock and try again")
+    codes = new_recovery_codes()
+    user.totp_enabled, user.totp_last_step = True, step
+    user.recovery_codes = [sha256(c) for c in codes]
+    db.commit()
+    return {"recovery_codes": codes, "detail": "Save these recovery codes somewhere safe. Each works once."}
+
+
+@router.post("/auth/2fa/disable")
+def twofa_disable(body: TwoFaDisableIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(400, "Password is wrong")
+    user.totp_enabled, user.totp_secret, user.recovery_codes, user.totp_last_step = False, None, None, None
+    db.commit()
+    return {"detail": "Two-step sign-in is off"}
 
 
 # ---------------- organizations ----------------

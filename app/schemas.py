@@ -23,12 +23,36 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
+    otp: str | None = None  # authenticator code or recovery code when two-step sign-in is on
+
+
+class ForgotIn(BaseModel):
+    email: EmailStr
+
+
+class ResetIn(BaseModel):
+    token: str
+    password: str = Field(min_length=8, max_length=128)
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class OtpIn(BaseModel):
+    code: str
+
+
+class TwoFaDisableIn(BaseModel):
+    password: str
 
 
 class UserOut(ORM):
     id: int
     email: str
     name: str
+    totp_enabled: bool = False
 
 
 class TokenOut(BaseModel):
@@ -539,3 +563,10 @@ class BankRuleOut(ORM):
     account_id: int
     contact_id: int | None
     priority: int
+
+
+class GatewayIn(BaseModel):
+    secret_key: str = Field(min_length=8, max_length=300)
+    webhook_secret: str = Field(min_length=8, max_length=300)
+    key_id: str | None = None           # Razorpay only
+    deposit_account_id: int | None = None

@@ -17,14 +17,17 @@ def verify_password(pw: str, hashed: str) -> bool:
         return False
 
 
-def create_token(user_id: int) -> str:
+def create_token(user_id: int, version: int = 0) -> str:
     now = datetime.now(timezone.utc)
-    return jwt.encode({"sub": str(user_id), "iat": now, "exp": now + timedelta(minutes=TOKEN_TTL_MINUTES)},
-                      SECRET_KEY, algorithm="HS256")
+    return jwt.encode({"sub": str(user_id), "ver": version, "iat": now,
+                       "exp": now + timedelta(minutes=TOKEN_TTL_MINUTES)}, SECRET_KEY, algorithm="HS256")
 
 
-def decode_token(token: str) -> int | None:
+def decode_token(token: str) -> tuple[int, int] | None:
+    """(user id, token version). Tokens from before a password change or 'sign out everywhere'
+    carry an older version and are rejected."""
     try:
-        return int(jwt.decode(token, SECRET_KEY, algorithms=["HS256"])["sub"])
+        claims = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
+        return int(claims["sub"]), int(claims.get("ver", 0))
     except (jwt.PyJWTError, KeyError, ValueError):
         return None

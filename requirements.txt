@@ -6,6 +6,8 @@ email-validator>=2.1
 PyJWT>=2.8
 bcrypt>=4.1
 psycopg[binary]>=3.1   # PostgreSQL driver (production)
+cryptography>=42      # encrypts payment-gateway secrets at rest
+httpx>=0.27            # calls Stripe / Razorpay
+alembic>=1.13          # database migrations
 # dev / test
 pytest>=8
-httpx>=0.27

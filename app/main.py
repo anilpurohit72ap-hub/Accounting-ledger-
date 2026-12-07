@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from .db import Base, engine
-from .routers import core, transactions
+from .routers import core, integrations, transactions
 from .services.ledger import LedgerError
 
 STATIC = Path(__file__).parent / "static"
@@ -85,6 +85,7 @@ def create_app(create_tables: bool = True) -> FastAPI:
 
     app.include_router(core.router)
     app.include_router(transactions.router)
+    app.include_router(integrations.router)
 
     @app.get("/api/health")
     def health():

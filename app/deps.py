@@ -15,9 +15,9 @@ ROLE_RANK = {"viewer": 0, "accountant": 1, "admin": 2, "owner": 3}
 
 def get_current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
                      db: Session = Depends(get_db)) -> User:
-    uid = decode_token(creds.credentials) if creds else None
-    user = db.get(User, uid) if uid else None
-    if user is None:
+    claims = decode_token(creds.credentials) if creds else None
+    user = db.get(User, claims[0]) if claims else None
+    if user is None or user.token_version != claims[1]:
         raise HTTPException(401, "Not authenticated", headers={"WWW-Authenticate": "Bearer"})
     return user
 
