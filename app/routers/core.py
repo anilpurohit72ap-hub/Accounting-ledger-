@@ -21,7 +21,7 @@ from ..security import create_token, hash_password, verify_password
 from ..services.crypto import decrypt, encrypt, new_recovery_codes, new_totp_secret, otpauth_uri, sha256, verify_totp
 from ..services.email import send as send_email
 from ..services.ledger import audit
-from ..services.localization import (TDS_SECTIONS, 
+from ..services.localization import (TCS_SECTIONS, TDS_SECTIONS, 
     COA, CURRENCIES, DEFAULT_TAX_RATES, STATES, SUPPORTED_COUNTRIES, TAX_KIND_FOR_COUNTRY, validate_tax_id,
 )
 
@@ -32,7 +32,8 @@ router = APIRouter(prefix="/api")
 @router.get("/meta")
 def meta():
     return {"countries": SUPPORTED_COUNTRIES, "states": STATES, "currencies": CURRENCIES,
-            "tds_sections": {k: {"name": n, "rate": str(r)} for k, (n, r) in TDS_SECTIONS.items()}}
+            "tds_sections": {k: {"name": n, "rate": str(r)} for k, (n, r) in TDS_SECTIONS.items()},
+            "tcs_sections": {k: {"name": n, "rate": str(r)} for k, (n, r) in TCS_SECTIONS.items()}}
 
 
 # ---------------- auth ----------------

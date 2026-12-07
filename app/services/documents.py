@@ -9,6 +9,7 @@
 Posting builds signed base-currency amounts per account (positive = debit), so one routine
 serves all four posted types and every entry balances by construction.
 """
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -138,7 +139,10 @@ def _build_lines(db: Session, org: Organization, doc: Document, lines_in: list[d
                 raise LedgerError(f"Line {pos}: tax rate '{tax_rate.name}' is inactive")
         net = to_minor(qty * price)
         comps = tax_components(org, tax_rate, net, TAX_SIDE[doc.doc_type], doc.place_of_supply)
-        if comps and not sales and tax_rate.kind == "gst" and not contact.tax_id and contact.country == "IN":
+        if doc.reverse_charge and comps and tax_rate.kind != "gst":
+            raise LedgerError("Reverse charge applies to Indian GST only")
+        if comps and not sales and tax_rate.kind == "gst" and not contact.tax_id and contact.country == "IN" \
+                and not doc.reverse_charge:  # under reverse charge the buyer pays the GST, registered vendor or not
             raise LedgerError(f"Line {pos}: '{contact.name}' has no GSTIN. Unregistered vendors cannot charge GST, "
                               "so no input tax credit can be claimed. Add their GSTIN or remove the tax.")
         tax_amt = sum(comps.values())
@@ -156,7 +160,18 @@ def _build_lines(db: Session, org: Organization, doc: Document, lines_in: list[d
         tax_total += tax_amt
     doc.lines[:] = new_lines
     doc.subtotal, doc.tax_total = subtotal, tax_total
-    total = subtotal + tax_total
+    if doc.reverse_charge and org.country != "IN":
+        raise LedgerError("Reverse charge applies to Indian businesses only")
+    # Under reverse charge the supplier does not collect the GST: it stays out of the total.
+    total = subtotal + (0 if doc.reverse_charge else tax_total)
+    doc.tcs_amount = 0
+    if doc.tcs_rate:
+        if org.country != "IN":
+            raise LedgerError("TCS applies to Indian businesses only")
+        if doc.doc_type not in ("invoice", "bill", "quote"):
+            raise LedgerError("TCS is charged on invoices and bills; adjust it with a journal entry if needed")
+        doc.tcs_amount = pct_of(total, doc.tcs_rate)  # on the sale consideration, including GST
+        total += doc.tcs_amount
     doc.round_off = (int((Decimal(total) / 100).quantize(Decimal(1), rounding="ROUND_HALF_UP")) * 100 - total) if round_off else 0
     doc.total = total + doc.round_off
     if doc.doc_type == "bill" and doc.tds_rate:
@@ -189,6 +204,7 @@ def _check_original(db: Session, org: Organization, doc: Document, original_id: 
         raise LedgerError(f"{orig.number} belongs to a different contact")
     doc.currency, doc.exchange_rate = orig.currency, orig.exchange_rate
     doc.place_of_supply = orig.place_of_supply
+    doc.reverse_charge = orig.reverse_charge  # a note follows the tax treatment of what it adjusts
     return orig
 
 
@@ -200,6 +216,46 @@ def _check_credit_limit(db: Session, doc: Document, orig: Document | None) -> No
     if int(others) + doc.total > orig.total:
         avail = (orig.total - int(others)) / 100
         raise LedgerError(f"Credits against {orig.number} cannot exceed its total; {avail:.2f} {orig.currency} remaining")
+
+
+# ------------------------------------------------------------------ e-way bill transport details
+TRANSPORT_MODES = {"road": "1", "rail": "2", "air": "3", "ship": "4"}
+TRANSPORT_FIELDS = ("mode", "distance_km", "vehicle_no", "vehicle_type", "transporter_id", "transporter_name",
+                    "doc_no", "doc_date", "ewb_no", "ewb_date")
+
+
+def clean_transport(t: dict | None) -> dict | None:
+    """Validate e-way bill transport details (they never affect the ledger)."""
+    if not t:
+        return None
+    out = {k: (str(t[k]).strip() if t.get(k) not in (None, "") else None) for k in TRANSPORT_FIELDS}
+    out["mode"] = (out["mode"] or "road").lower()
+    if out["mode"] not in TRANSPORT_MODES:
+        raise LedgerError("Transport mode must be road, rail, air or ship")
+    if out["distance_km"] is not None:
+        if not out["distance_km"].isdigit() or not 0 <= int(out["distance_km"]) <= 4000:
+            raise LedgerError("Distance must be a whole number of kilometres (0 to 4000)")
+        out["distance_km"] = int(out["distance_km"])
+    if out["vehicle_no"]:
+        out["vehicle_no"] = out["vehicle_no"].upper().replace(" ", "").replace("-", "")
+        if not re.fullmatch(r"[A-Z]{2}[0-9A-Z]{4,13}", out["vehicle_no"]):
+            raise LedgerError("Vehicle number looks wrong; use the format MH12AB1234")
+    if out["transporter_id"]:
+        out["transporter_id"] = out["transporter_id"].upper()
+        if len(out["transporter_id"]) != 15:
+            raise LedgerError("Transporter ID is the transporter's 15-character GSTIN or TRANSIN")
+    out["vehicle_type"] = (out["vehicle_type"] or "regular").lower()
+    if out["vehicle_type"] not in ("regular", "odc"):
+        raise LedgerError("Vehicle type must be regular or odc (over-dimensional cargo)")
+    for k in ("doc_date", "ewb_date"):
+        if out[k]:
+            try:
+                out[k] = date.fromisoformat(out[k]).isoformat()
+            except ValueError:
+                raise LedgerError(f"{k.replace('_', ' ')} must be a date (YYYY-MM-DD)")
+    if out["ewb_no"] and not re.fullmatch(r"\d{12}", out["ewb_no"]):
+        raise LedgerError("An e-way bill number has 12 digits")
+    return out
 
 
 # ------------------------------------------------------------------ create / edit
@@ -220,6 +276,10 @@ def create_document(db: Session, org: Organization, doc_type: str, data: dict, u
         notes=data.get("notes"), status="draft", recurring_id=data.get("recurring_id"),
         tds_section=data.get("tds_section"),
         tds_rate=Decimal(str(data["tds_rate"])) if data.get("tds_rate") else None,
+        reverse_charge=bool(data.get("reverse_charge")),
+        tcs_section=data.get("tcs_section"),
+        tcs_rate=Decimal(str(data["tcs_rate"])) if data.get("tcs_rate") else None,
+        transport=clean_transport(data.get("transport")),
     )
     doc.original_id = data.get("original_id") if doc_type in CREDIT_TARGET else None
     orig = _check_original(db, org, doc, doc.original_id)
@@ -254,6 +314,13 @@ def update_draft(db: Session, org: Organization, doc: Document, data: dict, user
             setattr(doc, field, data[field])
     if "tds_rate" in data and data.get("tds_rate") is not None:
         doc.tds_rate = Decimal(str(data["tds_rate"])) or None
+    if data.get("reverse_charge") is not None and not doc.original_id:
+        doc.reverse_charge = bool(data["reverse_charge"])
+    if "tcs_rate" in data:
+        doc.tcs_rate = Decimal(str(data["tcs_rate"])) if data.get("tcs_rate") else None
+        doc.tcs_section = data.get("tcs_section") if doc.tcs_rate else None
+    if "transport" in data:
+        doc.transport = clean_transport(data.get("transport"))
     if data.get("place_of_supply") is not None and not doc.original_id:
         doc.place_of_supply = data["place_of_supply"]
     doc.place_of_supply = _validate_place_of_supply(org, doc.place_of_supply)
@@ -318,7 +385,8 @@ def post_document(db: Session, org: Organization, doc: Document, user_id: int | 
         if sales:
             add(ln.account_id, -s * ln.amount)
             for k, amt in (ln.tax_detail or {}).items():
-                add(sys(k), -s * amt)
+                if not doc.reverse_charge:  # reverse charge: the customer pays this GST, not us
+                    add(sys(k), -s * amt)
             if tracked:
                 cost = inventory.cost_of_removal(item, ln.quantity) if s == 1 else inventory.value_of_return(item, ln.quantity)
                 add(sys("cogs"), amount_base=s * cost)
@@ -328,7 +396,9 @@ def post_document(db: Session, org: Organization, doc: Document, user_id: int | 
             capitalized = (ln.tax_detail or {}).get("capitalize", 0)
             for k, amt in (ln.tax_detail or {}).items():
                 if k != "capitalize":
-                    add(sys(k), s * amt)
+                    add(sys(k), s * amt)  # input tax credit
+                    if doc.reverse_charge:  # ...and we owe the same GST to the government, not the vendor
+                        add(sys("rcm_payable"), -s * amt)
             line_total = ln.amount + capitalized
             if tracked and s == 1:
                 value = convert(line_total, rate)
@@ -343,6 +413,8 @@ def post_document(db: Session, org: Organization, doc: Document, user_id: int | 
                 add(ln.account_id, s * line_total)
     if doc.tds_amount:
         add(sys("tds_payable"), -s * doc.tds_amount)
+    if doc.tcs_amount:  # collected from the customer for the government, or paid to a seller and claimable
+        add(sys("tcs_payable") if sales else sys("tcs_receivable"), (-s if sales else s) * doc.tcs_amount)
     if doc.round_off:
         add(sys("round_off"), (-s if sales else s) * doc.round_off)
 
@@ -475,11 +547,12 @@ def record_payment(db: Session, org: Organization, doc: Document, data: dict, us
         raise LedgerError(f"Cannot record a payment on a {doc.status} document")
     amount = to_minor(data["amount"])
     tds = to_minor(data.get("tds_amount") or 0)
-    if tds and (doc.doc_type != "invoice" or org.country != "IN"):
-        raise LedgerError("Customer TDS applies to invoices of Indian businesses only")
-    if amount <= 0 or tds < 0:
+    tcs = to_minor(data.get("tcs_amount") or 0)
+    if (tds or tcs) and (doc.doc_type != "invoice" or org.country != "IN"):
+        raise LedgerError("TDS/TCS deducted by the customer applies to invoices of Indian businesses only")
+    if amount <= 0 or tds < 0 or tcs < 0:
         raise LedgerError("Payment amount must be positive")
-    settle = amount + tds
+    settle = amount + tds + tcs
     if settle > doc.outstanding:
         raise LedgerError(f"Payment exceeds the amount due ({doc.outstanding / 100:.2f} {doc.currency})")
     pay_date: date = data["date"]
@@ -496,7 +569,7 @@ def record_payment(db: Session, org: Organization, doc: Document, data: dict, us
         pay_rate = Decimal(str(data.get("exchange_rate") or doc.exchange_rate))
         if pay_rate <= 0:
             raise LedgerError("exchange_rate must be positive")
-    bank_base, tds_base = convert(amount, pay_rate), convert(tds, pay_rate)
+    bank_base, tds_base, tcs_base = convert(amount, pay_rate), convert(tds, pay_rate), convert(tcs, pay_rate)
     # The final settlement clears the remaining base balance exactly (no rounding residue).
     applied_base = (doc.total_base - doc.amount_paid_base) if settle == doc.outstanding else convert(settle, doc.exchange_rate)
 
@@ -509,7 +582,10 @@ def record_payment(db: Session, org: Organization, doc: Document, data: dict, us
         if tds:
             lines.append(Line(system_account(db, org.id, "tds_receivable").id, debit=tds_base,
                               description="TDS deducted by customer", contact_id=cid))
-        fx = bank_base + tds_base - applied_base  # >0 gain
+        if tcs:
+            lines.append(Line(system_account(db, org.id, "gst_tcs_receivable").id, debit=tcs_base,
+                              description="GST TCS deducted by e-commerce operator", contact_id=cid))
+        fx = bank_base + tds_base + tcs_base - applied_base  # >0 gain
     else:
         lines = [Line(control.id, debit=applied_base, fc_amount=settle, contact_id=cid),
                  Line(bank.id, credit=bank_base, fc_amount=-amount, contact_id=cid)]
@@ -521,7 +597,7 @@ def record_payment(db: Session, org: Organization, doc: Document, data: dict, us
 
     payment = Payment(
         org_id=org.id, number=next_number(db, org, "payment"), document_id=doc.id, date=pay_date,
-        amount=amount, tds_amount=tds, exchange_rate=pay_rate, applied_base=applied_base, bank_account_id=bank.id,
+        amount=amount, tds_amount=tds, tcs_amount=tcs, exchange_rate=pay_rate, applied_base=applied_base, bank_account_id=bank.id,
         method=data.get("method"), reference=data.get("reference"),
     )
     db.add(payment)
@@ -536,7 +612,7 @@ def record_payment(db: Session, org: Organization, doc: Document, data: dict, us
     doc.amount_paid_base += applied_base
     _refresh_status(doc)
     audit(db, org.id, user_id, "create", "payment", payment.id,
-          {"number": payment.number, "document": doc.number, "amount": amount, "tds": tds})
+          {"number": payment.number, "document": doc.number, "amount": amount, "tds": tds, "tcs": tcs})
     return payment
 
 
@@ -549,7 +625,7 @@ def void_payment(db: Session, org: Organization, payment: Payment, user_id: int)
     reverse_entry(db, org, entry, user_id=user_id, on_date=_reversal_date(org, payment.date),
                   memo=f"Void {payment.number}")
     doc = payment.document
-    doc.amount_paid -= payment.amount + payment.tds_amount
+    doc.amount_paid -= payment.amount + payment.tds_amount + (payment.tcs_amount or 0)
     doc.amount_paid_base -= payment.applied_base
     _refresh_status(doc)
     payment.status = "void"
@@ -584,6 +660,7 @@ def convert_quote(db: Session, org: Organization, quote: Document, user_id: int,
         "contact_id": quote.contact_id, "issue_date": issue, "currency": quote.currency,
         "exchange_rate": quote.exchange_rate, "place_of_supply": quote.place_of_supply,
         "reference": quote.number, "notes": quote.notes, "round_off": quote.round_off != 0,
+        "reverse_charge": quote.reverse_charge, "tcs_section": quote.tcs_section, "tcs_rate": quote.tcs_rate,
         "lines": _lines_as_input(quote),
     }, user_id)
     quote.status, quote.converted_to_id = "converted", inv.id

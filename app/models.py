@@ -5,6 +5,7 @@ from sqlalchemy import (
     JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text,
     UniqueConstraint,
 )
+from sqlalchemy.sql.expression import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
@@ -192,6 +193,15 @@ class Document(Base):
     tds_rate: Mapped[Decimal | None] = mapped_column(DecimalText)
     tds_amount: Mapped[int] = mapped_column(BigInteger, default=0)      # withheld from vendor (bills)
     emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # India: GST payable by the recipient (reverse charge). The tax is shown and reported, but it is
+    # not part of the total charged by the supplier.
+    reverse_charge: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    # India: income-tax TCS (s.206C) added to the invoice/bill and included in the total
+    tcs_section: Mapped[str | None] = mapped_column(String(20))
+    tcs_rate: Mapped[Decimal | None] = mapped_column(DecimalText)
+    tcs_amount: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    # India: transport details for the e-way bill, and the e-way bill number once generated
+    transport: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     contact: Mapped[Contact] = relationship()
 
@@ -243,6 +253,8 @@ class Payment(Base):
     reference: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(10), default="posted")  # posted | void
     tds_amount: Mapped[int] = mapped_column(BigInteger, default=0)  # TDS the customer deducted (India)
+    # GST TCS (CGST Act s.52) deducted by an e-commerce operator from the payout (India)
+    tcs_amount: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     document: Mapped[Document] = relationship()

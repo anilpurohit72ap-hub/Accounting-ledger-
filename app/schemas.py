@@ -266,6 +266,20 @@ class DocLineIn(BaseModel):
     unit: str | None = None
 
 
+class TransportIn(BaseModel):
+    """E-way bill Part A/B details (India). None of these affect the ledger."""
+    mode: Literal["road", "rail", "air", "ship"] = "road"
+    distance_km: int | None = Field(None, ge=0, le=4000)
+    vehicle_no: str | None = Field(None, max_length=20)
+    vehicle_type: Literal["regular", "odc"] = "regular"
+    transporter_id: str | None = Field(None, max_length=15)
+    transporter_name: str | None = Field(None, max_length=100)
+    doc_no: str | None = Field(None, max_length=30)     # LR / RR / AWB / bill of lading number
+    doc_date: date | None = None
+    ewb_no: str | None = Field(None, max_length=12)     # e-way bill number, once generated on the portal
+    ewb_date: date | None = None
+
+
 class DocIn(BaseModel):
     contact_id: int
     issue_date: date
@@ -279,6 +293,10 @@ class DocIn(BaseModel):
     round_off: bool = False          # round the total to a whole currency unit
     tds_rate: Decimal | None = Field(None, ge=0, le=100)  # bills, India
     tds_section: str | None = None
+    reverse_charge: bool = False     # India: GST payable by the recipient
+    tcs_rate: Decimal | None = Field(None, ge=0, le=100)  # India: income-tax TCS (s.206C)
+    tcs_section: str | None = None
+    transport: TransportIn | None = None
     lines: list[DocLineIn] = Field(min_length=1)
 
 
@@ -293,6 +311,10 @@ class DocUpdate(BaseModel):
     round_off: bool | None = None
     tds_rate: Decimal | None = Field(None, ge=0, le=100)
     tds_section: str | None = None
+    reverse_charge: bool | None = None
+    tcs_rate: Decimal | None = Field(None, ge=0, le=100)
+    tcs_section: str | None = None
+    transport: TransportIn | None = None
     lines: list[DocLineIn] | None = None
 
 
@@ -319,6 +341,7 @@ class PaymentIn(BaseModel):
     method: str | None = None
     reference: str | None = None
     tds_amount: Decimal = Field(Decimal(0), ge=0)  # India: TDS deducted by the customer
+    tcs_amount: Decimal = Field(Decimal(0), ge=0)  # India: GST TCS deducted by an e-commerce operator
 
 
 class PaymentOut(BaseModel):
@@ -329,6 +352,7 @@ class PaymentOut(BaseModel):
     date: date
     amount: Money
     tds_amount: Money = Decimal(0)
+    tcs_amount: Money = Decimal(0)
     currency: str
     exchange_rate: Decimal
     bank_account_id: int
@@ -341,7 +365,7 @@ class PaymentOut(BaseModel):
 def payment_out(p) -> PaymentOut:
     return PaymentOut(id=p.id, number=p.number, document_id=p.document_id,
                       document_number=p.document.number, date=p.date, amount=from_minor(p.amount),
-                      tds_amount=from_minor(p.tds_amount),
+                      tds_amount=from_minor(p.tds_amount), tcs_amount=from_minor(p.tcs_amount or 0),
                       currency=p.document.currency, exchange_rate=p.exchange_rate,
                       bank_account_id=p.bank_account_id, method=p.method, reference=p.reference,
                       status=p.status, journal_entry_id=p.journal_entry_id)
@@ -367,6 +391,11 @@ class DocOut(BaseModel):
     tds_section: str | None = None
     tds_rate: Decimal | None = None
     tds_amount: Money = Decimal(0)
+    reverse_charge: bool = False
+    tcs_section: str | None = None
+    tcs_rate: Decimal | None = None
+    tcs_amount: Money = Decimal(0)
+    transport: dict | None = None
     total_base: Money
     amount_paid: Money
     amount_credited: Money = Decimal(0)
@@ -390,6 +419,8 @@ def doc_out(d, today: date, payments=(), original_number: str | None = None) -> 
         status=d.status, overdue=d.doc_type in ("invoice", "bill") and d.status in ("open", "partial") and d.due_date < today,
         subtotal=from_minor(d.subtotal), tax_total=from_minor(d.tax_total), round_off=from_minor(d.round_off),
         total=from_minor(d.total), tds_section=d.tds_section, tds_rate=d.tds_rate, tds_amount=from_minor(d.tds_amount),
+        reverse_charge=bool(d.reverse_charge), tcs_section=d.tcs_section, tcs_rate=d.tcs_rate,
+        tcs_amount=from_minor(d.tcs_amount or 0), transport=d.transport,
         total_base=from_minor(d.total_base), amount_paid=from_minor(d.amount_paid),
         amount_credited=from_minor(d.amount_credited),
         amount_due=from_minor(d.outstanding if d.status not in ("void", "converted", "declined") else 0),

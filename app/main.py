@@ -128,7 +128,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app(create_tables: bool = True) -> FastAPI:
-    app = FastAPI(title="Ledger - Small Business Accounting", version="0.3.0", lifespan=lifespan,
+    app = FastAPI(title="Ledger - Small Business Accounting", version="0.4.0", lifespan=lifespan,
                   description="Double-entry accounting for small businesses in the US and India.")
 
     if create_tables:

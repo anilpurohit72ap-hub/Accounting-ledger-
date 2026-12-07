@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Account, Contact, Document, JournalEntry, JournalLine, Organization, Payment
 from ..money import convert, from_minor
+from .documents import TRANSPORT_MODES
 from .ledger import Line, LedgerError, audit, post_entry
 
 B2CL_LIMIT = 100_000_00  # inter-state B2C invoices above Rs 1 lakh are reported invoice-wise
@@ -93,7 +94,7 @@ def gstr1(db: Session, org: Organization, period: str) -> dict:
         if d.doc_type == "credit_note":
             orig = db.get(Document, d.original_id) if d.original_id else None
             note = {"ntty": "C", "nt_num": d.number, "nt_dt": fmt(d.issue_date), "val": val, "pos": pos,
-                    "rchrg": "N", "inv_typ": "R", "itms": _items(d)}
+                    "rchrg": "Y" if d.reverse_charge else "N", "inv_typ": "R", "itms": _items(d)}
             if orig is not None:
                 note.update({"inum": orig.number, "idt": fmt(orig.issue_date)})
             if c.tax_id:
@@ -106,7 +107,8 @@ def gstr1(db: Session, org: Organization, period: str) -> dict:
                     for f in ("txval", "iamt", "camt", "samt"):
                         agg[f] -= _inr(d, g[f])
             continue
-        inv = {"inum": d.number, "idt": fmt(d.issue_date), "val": val, "pos": pos, "rchrg": "N", "inv_typ": "R",
+        inv = {"inum": d.number, "idt": fmt(d.issue_date), "val": val, "pos": pos,
+               "rchrg": "Y" if d.reverse_charge else "N", "inv_typ": "R",
                "itms": _items(d)}
         if c.country != "IN":
             exp["WPAY" if d.tax_total else "WOPAY"].append(
@@ -139,10 +141,14 @@ def gstr1(db: Session, org: Organization, period: str) -> dict:
 
 
 def gstr3b(db: Session, org: Organization, period: str) -> dict:
+    """GSTR-3B summary. Reverse-charge tax (3.1(d)) must be paid in cash: input tax credit can
+    only be used against forward-charge tax, in the order set by CGST Act s.49, 49A and 49B."""
     _require_india(org)
     start, end = _period(period)
-    out = {"taxable": defaultdict(int), "zero_rated": defaultdict(int), "nil_exempt": defaultdict(int)}
-    itc = defaultdict(int)
+    blank = lambda: defaultdict(int, txval=0, igst=0, cgst=0, sgst=0)  # noqa: E731
+    out = {"taxable": blank(), "zero_rated": blank(), "nil_exempt": blank(), "recipient_pays": blank(),
+           "inward_rcm": blank()}
+    itc, itc_rcm = (defaultdict(int, igst=0, cgst=0, sgst=0) for _ in range(2))
     for d in _docs(db, org, ("invoice", "credit_note", "bill", "debit_note"), start, end):
         sales = d.doc_type in ("invoice", "credit_note")
         sign = 1 if d.doc_type in ("invoice", "bill") else -1
@@ -151,18 +157,26 @@ def gstr3b(db: Session, org: Organization, period: str) -> dict:
             parts = {f: convert(sum(v for k, v in tax.items() if k.endswith(s)), d.exchange_rate)
                      for f, s in (("igst", "_igst"), ("cgst", "_cgst"), ("sgst", "_sgst"))}
             if not sales:
+                if d.reverse_charge:  # we owe this tax (3.1(d)) and may claim it as credit (4(A)(3))
+                    out["inward_rcm"]["txval"] += sign * convert(ln.amount, d.exchange_rate)
                 for f, v in parts.items():
-                    itc[f] += sign * v
+                    if d.reverse_charge:
+                        out["inward_rcm"][f] += sign * v
+                        itc_rcm[f] += sign * v
+                    else:
+                        itc[f] += sign * v
                 continue
-            head = "zero_rated" if d.contact.country != "IN" else ("taxable" if ln.tax_amount else "nil_exempt")
+            if d.reverse_charge:
+                head = "recipient_pays"  # the customer reports and pays this tax
+            else:
+                head = "zero_rated" if d.contact.country != "IN" else ("taxable" if ln.tax_amount else "nil_exempt")
             out[head]["txval"] += sign * convert(ln.amount, d.exchange_rate)
             for f, v in parts.items():
                 out[head][f] += sign * v
-    liability = {f: out["taxable"][f] + out["zero_rated"][f] for f in ("igst", "cgst", "sgst")}
-    credit = {f: max(itc[f], 0) for f in ("igst", "cgst", "sgst")}
-    # Set-off order (CGST Act s.49, 49A, 49B): IGST credit -> IGST, then CGST, then SGST;
-    # CGST credit -> CGST, then IGST; SGST credit -> SGST, then IGST. CGST and SGST never cross.
-    due = dict(liability)
+    forward = {f: out["taxable"][f] + out["zero_rated"][f] for f in ("igst", "cgst", "sgst")}
+    rcm = {f: out["inward_rcm"][f] for f in ("igst", "cgst", "sgst")}
+    credit = {f: max(itc[f] + itc_rcm[f], 0) for f in ("igst", "cgst", "sgst")}
+    due = dict(forward)
 
     def use(src: str, dst: str):
         n = min(credit[src], due[dst])
@@ -172,15 +186,22 @@ def gstr3b(db: Session, org: Organization, period: str) -> dict:
         use("igst", dst)
     use("cgst", "cgst"); use("cgst", "igst")  # noqa: E702
     use("sgst", "sgst"); use("sgst", "igst")  # noqa: E702
+    cash = {f: due[f] + max(rcm[f], 0) for f in due}
     m = lambda d: {k: from_minor(v) for k, v in d.items()}  # noqa: E731
     return {"period": period, "gstin": org.tax_id,
             "3.1(a) outward taxable supplies": m(out["taxable"]),
             "3.1(b) zero-rated (exports)": m(out["zero_rated"]),
             "3.1(c) nil-rated / exempt": m(out["nil_exempt"]),
-            "4(A)(5) eligible ITC": m(itc), "tax_liability": m(liability),
-            "cash_payable": m(due), "itc_carried_forward": m(credit),
-            "note": "Credit notes and debit notes are netted into the month they are issued. "
-                    "Reverse-charge and blocked credits are not yet tracked."}
+            "3.1(d) inward supplies liable to reverse charge": m(out["inward_rcm"]),
+            "outward supplies where the recipient pays (reverse charge)": m(out["recipient_pays"]),
+            "4(A)(3) ITC on reverse-charge supplies": m(itc_rcm),
+            "4(A)(5) eligible ITC": m(itc),
+            "tax_liability": m({f: forward[f] + rcm[f] for f in forward}),
+            "cash_payable": m(cash), "itc_carried_forward": m(credit),
+            "note": "Reverse-charge tax (3.1(d)) cannot be paid from credit: it is included in cash payable. "
+                    "Credit for it (4(A)(3)) is claimed in the same return and set off against other tax. "
+                    "Credit and debit notes are netted into the month they are issued. "
+                    "Blocked credits (s.17(5)) are not tracked: reduce them by hand."}
 
 
 def einvoice_json(db: Session, org: Organization, d: Document) -> dict:
@@ -223,17 +244,174 @@ def einvoice_json(db: Session, org: Organization, d: Document) -> dict:
               "Loc": c.city, "Pin": int(c.postal_code), "Stcd": c.tax_id[:2]})
     return {
         "Version": "1.1",
-        "TranDtls": {"TaxSch": "GST", "SupTyp": sup, "RegRev": "N", "IgstOnIntra": "N"},
+        "TranDtls": {"TaxSch": "GST", "SupTyp": sup, "RegRev": "Y" if d.reverse_charge else "N", "IgstOnIntra": "N"},
         "DocDtls": {"Typ": "INV" if d.doc_type == "invoice" else "CRN", "No": d.number, "Dt": fmt},
         "SellerDtls": {"Gstin": org.tax_id, "LglNm": org.name, "Addr1": org.address[:100], "Loc": org.city,
                        "Pin": int(org.postal_code), "Stcd": org.tax_id[:2],
                        **({"Em": org.email} if org.email else {}), **({"Ph": org.phone} if org.phone else {})},
         "BuyerDtls": buyer,
         "ItemList": items,
-        "ValDtls": {**{k: round(v, 2) for k, v in tot.items()}, "RndOffAmt": inr(d.round_off),
-                    "TotInvVal": float(from_minor(d.total_base))},
+        "ValDtls": {**{k: round(v, 2) for k, v in tot.items()}, "OthChrg": inr(d.tcs_amount or 0),
+                    "RndOffAmt": inr(d.round_off),
+                    # IRP checks: items (with tax, even under reverse charge) + other charges + round off
+                    "TotInvVal": round(sum(tot.values()) + inr(d.tcs_amount or 0) + inr(d.round_off), 2)},
         **({"ExpDtls": {"CntCode": c.country, "ForCur": d.currency}} if export else {}),
+        **({"EwbDtls": _ewb_part_b(d.transport)} if d.transport and d.transport.get("distance_km") is not None else {}),
     }
+
+
+def _ewb_part_b(t: dict) -> dict:
+    out = {"Distance": t["distance_km"], "TransMode": TRANSPORT_MODES[t.get("mode") or "road"]}
+    if t.get("transporter_id"):
+        out["TransId"] = t["transporter_id"]
+    if t.get("transporter_name"):
+        out["TransName"] = t["transporter_name"]
+    if t.get("vehicle_no"):
+        out.update({"VehNo": t["vehicle_no"], "VehType": "O" if t.get("vehicle_type") == "odc" else "R"})
+    if t.get("doc_no"):
+        out["TransDocNo"] = t["doc_no"]
+    if t.get("doc_date"):
+        out["TransDocDt"] = date.fromisoformat(t["doc_date"]).strftime("%d/%m/%Y")
+    return out
+
+
+# ------------------------------------------------------------------ e-way bills
+EWB_LIMIT = 50_000_00  # consignment value above Rs 50,000 needs an e-way bill (some states set other limits)
+
+
+def _is_goods(d: Document) -> bool:
+    return any(not (ln.hsn_sac or "").startswith("99") for ln in d.lines)
+
+
+def ewaybill_needed(d: Document) -> bool:
+    """Goods movement worth more than Rs 50,000 (value of goods including tax, excluding services)."""
+    goods = sum(convert(ln.amount + ln.tax_amount, d.exchange_rate) for ln in d.lines
+                if not (ln.hsn_sac or "").startswith("99"))
+    return d.doc_type == "invoice" and d.status not in ("draft", "void") and goods > EWB_LIMIT
+
+
+def _pin(v: str | None, what: str) -> int:
+    v = (v or "").strip()
+    if not (v.isdigit() and len(v) == 6):
+        raise LedgerError(f"Add a 6-digit PIN code for {what}")
+    return int(v)
+
+
+def _ewb_bill(org: Organization, d: Document) -> dict:
+    t = d.transport or {}
+    c = d.contact
+    export = c.country != "IN"
+    if t.get("distance_km") is None:
+        raise LedgerError(f"{d.number}: add the transport distance")
+    if not (t.get("vehicle_no") or t.get("transporter_id")):
+        raise LedgerError(f"{d.number}: add a vehicle number, or the transporter ID if they will add it")
+    missing_hsn = [ln.position for ln in d.lines if not ln.hsn_sac]
+    if missing_hsn:
+        raise LedgerError(f"{d.number}: every line needs an HSN code (lines {missing_hsn})")
+    inr = lambda minor: round(float(from_minor(convert(minor, d.exchange_rate))), 2)  # noqa: E731
+    items, tot = [], defaultdict(float)
+    for ln in d.lines:
+        tax = ln.tax_detail or {}
+        cg, sg, ig = (inr(sum(v for k, v in tax.items() if k.endswith(x))) for x in ("_cgst", "_sgst", "_igst"))
+        txv = inr(ln.amount)
+        pct = lambda a: round(a * 100 / txv, 3) if txv else 0  # noqa: E731
+        items.append({"itemNo": ln.position, "productName": ln.description[:100], "productDesc": ln.description[:100],
+                      "hsnCode": int(ln.hsn_sac[:8]) if ln.hsn_sac[:8].isdigit() else ln.hsn_sac,
+                      "quantity": float(ln.quantity), "qtyUnit": (ln.unit or "OTH").upper()[:3],
+                      "taxableAmount": txv, "cgstRate": pct(cg), "sgstRate": pct(sg), "igstRate": pct(ig),
+                      "cessRate": 0, "cessNonAdvol": 0})
+        for k, v in (("totalValue", txv), ("cgstValue", cg), ("sgstValue", sg), ("igstValue", ig)):
+            tot[k] += v
+    other = inr((d.tcs_amount or 0) + d.round_off)
+    to_state = 99 if export else int((d.place_of_supply or c.state_code or org.state_code))
+    fmt = lambda x: date.fromisoformat(x).strftime("%d/%m/%Y") if x else ""  # noqa: E731
+    return {
+        "userGstin": org.tax_id, "supplyType": "O", "subSupplyType": 3 if export else 1, "subSupplyDesc": "",
+        "docType": "INV", "docNo": d.number, "docDate": d.issue_date.strftime("%d/%m/%Y"),
+        "fromGstin": org.tax_id, "fromTrdName": org.name, "fromAddr1": (org.address or "")[:120], "fromAddr2": "",
+        "fromPlace": (org.city or "")[:50], "fromPincode": _pin(org.postal_code, "your business (Settings)"),
+        "fromStateCode": int(org.state_code), "actFromStateCode": int(org.state_code),
+        "toGstin": c.tax_id if c.tax_id and not export else "URP", "toTrdName": c.name,
+        "toAddr1": (c.address or "")[:120], "toAddr2": "", "toPlace": (c.city or "")[:50],
+        "toPincode": 999999 if export else _pin(c.postal_code, c.name),
+        "toStateCode": to_state, "actToStateCode": to_state,
+        "transactionType": 1,
+        **{k: round(v, 2) for k, v in tot.items()}, "cessValue": 0, "cessNonAdvolValue": 0,
+        "otherValue": other, "totInvValue": round(sum(tot.values()) + other, 2),
+        "transMode": TRANSPORT_MODES[t.get("mode") or "road"], "transDistance": str(t["distance_km"]),
+        "transporterName": t.get("transporter_name") or "", "transporterId": t.get("transporter_id") or "",
+        "transDocNo": t.get("doc_no") or "", "transDocDate": fmt(t.get("doc_date")),
+        "vehicleNo": t.get("vehicle_no") or "", "vehicleType": "O" if t.get("vehicle_type") == "odc" else "R",
+        "itemList": items,
+    }
+
+
+def ewaybill_json(db: Session, org: Organization, docs_: list[Document]) -> dict:
+    """Bulk-upload file for the e-way bill portal (ewaybillgst.gov.in > e-Way Bill > Generate Bulk)."""
+    _require_india(org)
+    for d in docs_:
+        if d.doc_type != "invoice" or d.status in ("draft", "void"):
+            raise LedgerError(f"{d.number}: e-way bills are prepared for approved invoices")
+        if not _is_goods(d):
+            raise LedgerError(f"{d.number}: has only services (SAC 99...); no e-way bill is needed")
+    return {"version": "1.0.0621", "billLists": [_ewb_bill(org, d) for d in docs_]}
+
+
+def ewaybill_register(db: Session, org: Organization, start: date, end: date) -> dict:
+    """Invoices in the period that move goods, with whether each needs and has an e-way bill."""
+    _require_india(org)
+    rows = []
+    for d in _docs(db, org, ("invoice",), start, end):
+        if not _is_goods(d):
+            continue
+        t = d.transport or {}
+        needed = ewaybill_needed(d)
+        try:
+            _ewb_bill(org, d)
+            ready, problem = True, None
+        except LedgerError as e:
+            ready, problem = False, str(e).removeprefix(f"{d.number}: ")
+        rows.append({"document_id": d.id, "number": d.number, "date": d.issue_date, "customer": d.contact.name,
+                     "value": from_minor(d.total_base), "needed": needed, "details_ready": ready,
+                     "ewb_no": t.get("ewb_no"), "vehicle_no": t.get("vehicle_no"), "problem": problem,
+                     "status": "generated" if t.get("ewb_no") else ("ready" if ready else "details missing")
+                     if needed else "not required"})
+    return {"start": start, "end": end, "limit": from_minor(EWB_LIMIT), "rows": rows,
+            "note": "The limit is Rs 50,000 in most states; some states set different limits for movement "
+                    "within the state. Upload the file on the e-way bill portal, then record the number here."}
+
+
+# ------------------------------------------------------------------ TCS
+def tcs_report(db: Session, org: Organization, start: date, end: date) -> dict:
+    """Income-tax TCS collected on sales (for Form 27EQ and the challan due by the 7th of the
+    next month), TCS paid on purchases, and GST TCS deducted by e-commerce operators (both claimable)."""
+    if org.country != "IN":
+        raise LedgerError("TCS applies to Indian businesses")
+    pan = lambda c: c.tax_id[2:12] if c.tax_id and len(c.tax_id) == 15 else None  # noqa: E731
+    collected, paid = [], []
+    for d in _docs(db, org, ("invoice", "bill"), start, end):
+        if not d.tcs_amount:
+            continue
+        row = {"document_id": d.id, "doc_type": d.doc_type, "number": d.number, "date": d.issue_date,
+               "party": d.contact.name, "pan": pan(d.contact), "section": d.tcs_section, "rate": d.tcs_rate,
+               "amount": from_minor(convert(d.total - d.tcs_amount - d.round_off, d.exchange_rate)),
+               "tcs": from_minor(convert(d.tcs_amount, d.exchange_rate))}
+        (collected if d.doc_type == "invoice" else paid).append(row)
+    gst_tcs = db.execute(select(Payment, Document).join(Document, Document.id == Payment.document_id).where(
+        Payment.org_id == org.id, Payment.status == "posted", Payment.tcs_amount > 0,
+        Payment.date.between(start, end)).order_by(Payment.date)).all()
+    gst_rows = [{"payment": p.number, "date": p.date, "operator": d.contact.name, "gstin": d.contact.tax_id,
+                 "invoice": d.number, "tcs": from_minor(convert(p.tcs_amount, p.exchange_rate))} for p, d in gst_tcs]
+    by_section: dict[str, Decimal] = defaultdict(Decimal)
+    for r in collected:
+        by_section[r["section"] or "-"] += r["tcs"]
+    return {"start": start, "end": end, "collected": collected, "total_collected": sum((r["tcs"] for r in collected), Decimal(0)),
+            "by_section": dict(by_section), "missing_pan": [r["party"] for r in collected if not r["pan"]],
+            "paid": paid, "total_paid": sum((r["tcs"] for r in paid), Decimal(0)),
+            "gst_tcs": gst_rows, "total_gst_tcs": sum((r["tcs"] for r in gst_rows), Decimal(0)),
+            "note": "Deposit TCS collected by the 7th of the next month and file Form 27EQ each quarter. "
+                    "Where the buyer has no PAN, a higher rate applies (s.206CC). GST TCS deducted by "
+                    "e-commerce operators appears in your electronic cash ledger after they file GSTR-8."}
 
 
 # ------------------------------------------------------------------ United States

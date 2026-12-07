@@ -9,6 +9,16 @@ from app.db import Base
 from app.main import init_db
 
 
+def _head():
+    from pathlib import Path
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).parents[1] / "app" / "migrations"))
+    return ScriptDirectory.from_config(cfg).get_current_head()
+
+
 def _diff(eng):
     with eng.connect() as conn:
         return compare_metadata(MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata)
@@ -19,7 +29,7 @@ def test_fresh_database_matches_models(tmp_path):
     init_db(eng)
     assert _diff(eng) == []
     with eng.connect() as conn:
-        assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+        assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == _head()
     init_db(eng)  # running again is a no-op
 
 
@@ -39,4 +49,4 @@ def test_legacy_database_is_upgraded_without_losing_data(tmp_path):
     assert "emailed_at" in {c["name"] for c in insp.get_columns("documents")}
     with eng.connect() as conn:
         assert conn.execute(sa.text("SELECT email, token_version FROM users")).one() == ("a@b.co", 0)
-        assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0001"
+        assert conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == _head()

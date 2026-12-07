@@ -8,12 +8,15 @@ desktops. One login can manage several businesses, and each business keeps its o
 | Area | What you get |
 |---|---|
 | **Ledger** | Double-entry journal with enforced debits = credits, integer minor-unit money (no float errors), reversals instead of deletes, period lock, year-end close into retained earnings |
-| **Chart of accounts** | Country templates: US small-business chart and an India Schedule III-style chart (Sundry Debtors/Creditors, Input/Output CGST/SGST/IGST, TDS) |
+| **Chart of accounts** | Country templates: US small-business chart and an India Schedule III-style chart (Sundry Debtors/Creditors, Input/Output CGST/SGST/IGST, reverse-charge GST, TDS, TCS) |
 | **Sales** | Invoices, quotes/estimates (accept, decline, convert to invoice), credit notes (applied to invoices or refunded), recurring invoices (weekly to yearly, auto-approve and auto-email), amount in words |
-| **Purchases** | Bills and debit notes, TDS deduction on bills (194C/194J/194I/194H/194Q), round-off |
+| **Purchases** | Bills and debit notes, TDS deduction on bills (194C/194J/194I/194H/194Q), TCS charged by sellers, round-off |
 | **Products & inventory** | Saved products and services that fill invoice lines; stock items with weighted-average cost, cost of goods sold, returns, stock adjustments, opening stock, reorder alerts, stock report |
 | **Banking** | Import CSV or OFX/QFX statements (duplicates skipped), suggested matches, record invoice/bill payments (full or part) from a statement line, bank rules with auto-match, bank reconciliation report |
 | **India GST** | CGST+SGST vs IGST from place of supply, GSTIN validation, input tax credit (blocked without a vendor GSTIN), GSTR-1 JSON for the GST portal, GSTR-3B with legal set-off order, e-invoice (IRN schema 1.1) JSON, TDS deducted by customers |
+| **Reverse charge (RCM)** | Bills where you pay the GST (posted to GST Payable - Reverse Charge, with matching input credit), sales where the customer pays it (no output tax, "Tax payable on reverse charge" on the invoice), GSTR-1 `rchrg`, GSTR-3B 3.1(d) and 4(A)(3) with reverse-charge tax kept in cash payable |
+| **TCS** | Income-tax TCS (s.206C: scrap, timber, minerals, liquor, tendu leaves, motor vehicles over ₹10 lakh) on invoices, quotes and bills; GST TCS (s.52) deducted by e-commerce marketplaces when you record their payout; TCS report with buyer PANs for Form 27EQ |
+| **E-way bills** | Flags goods invoices over ₹50,000, transport details (mode, distance, vehicle or transporter ID, LR number), e-way bill JSON for the portal's bulk upload (one invoice or many), register of invoices with status, e-way bill number shown on the invoice |
 | **US** | Sales tax per jurisdiction, 1099-NEC vendor report (card and PayPal payments excluded), EIN validation |
 | **Multi-currency** | Invoice or bill in USD/EUR/GBP/…; realized FX gain/loss posted on payment and on credit application |
 | **Get paid** | Email invoices and quotes (SMTP), online payment links through **your own** Stripe or Razorpay account, with signed webhooks that record the payment automatically |
@@ -104,7 +107,7 @@ app/
     inventory.py        Stock movements and weighted-average cost
     recurring.py        Recurring invoice schedules
     banking.py          Statement import, matching, rules, reconciliation
-    compliance.py       GSTR-1, GSTR-3B, e-invoice JSON, 1099, cash flow, year-end close
+    compliance.py       GSTR-1, GSTR-3B, e-invoice and e-way bill JSON, TCS report, 1099, cash flow, year-end close
     payment_links.py    Stripe / Razorpay links and webhooks
     email.py            Email delivery and document emails
     crypto.py           Encryption at rest, TOTP
@@ -125,8 +128,10 @@ so they cannot be shipped in the code alone:
   often and carry legal liability. Use a payroll provider and post its summary as a journal entry.
 - **Live bank feeds.** Plaid (US) and the Account Aggregator network (India) need a commercial
   agreement and, for India, a regulated FIU registration. Statement import covers the same workflow.
-- **Direct GST filing and live e-invoice IRN.** Filing through the GST system or generating an IRN
-  needs a licensed GST Suvidha Provider (GSP). The app produces the JSON files you upload instead.
+- **Direct GST filing, live e-invoice IRN and live e-way bill numbers.** Filing through the GST
+  system, generating an IRN or getting an e-way bill number by API needs a licensed GST Suvidha
+  Provider (GSP). The app produces the JSON files you upload on the portals instead, and you type
+  the e-way bill number back in.
 - **Automatic US sales-tax rates by address.** Needs a paid rate service (Avalara, TaxJar, etc.).
   Enter the combined rate for each place you collect tax.
 - **Native iOS/Android apps.** The web app installs on phones from the browser instead.
@@ -135,5 +140,11 @@ so they cannot be shipped in the code alone:
 
 - **Tax rules change.** The default GST slabs (0/5/18/40%) follow the 2025 rationalisation; the 1099
   threshold is $2,000 from tax year 2026. Have a CA (India) or CPA (US) review the set-up before launch.
-- Not yet tracked: GST reverse charge, blocked credits, e-way bills, TCS, budgets, multi-currency bank accounts.
+- Not yet tracked: blocked credits (s.17(5)), budgets, multi-currency bank accounts.
+- Reverse-charge input credit is booked when the bill is approved; the law allows it once the tax
+  is paid, which in practice is the same GSTR-3B.
+- The e-way bill limit is ₹50,000 in most states; a few states use other limits for movement
+  inside the state. Check yours.
+- TCS rates follow the Income-tax Act as of 2025 (s.206C(1H) on all sales was withdrawn from
+  April 2025). The higher rate where the buyer has no PAN is not applied automatically.
 - Run it behind HTTPS, back up the database daily, and keep `SECRET_KEY` in a secrets manager.

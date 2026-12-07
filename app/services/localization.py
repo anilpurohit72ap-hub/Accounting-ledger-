@@ -105,13 +105,17 @@ COA_IN = [
     ("1310", "Input SGST/UTGST", "asset", "tax", "input_sgst"),
     ("1320", "Input IGST", "asset", "tax", "input_igst"),
     ("1400", "TDS Receivable", "asset", "tax", "tds_receivable"),
+    ("1410", "TCS Receivable (Income Tax)", "asset", "tax", "tcs_receivable"),
+    ("1420", "GST TCS Receivable (E-commerce)", "asset", "tax", "gst_tcs_receivable"),
     ("1500", "Property, Plant & Equipment", "asset", "fixed", None),
     ("1510", "Accumulated Depreciation", "asset", "fixed", None),
     ("2000", "Trade Payables (Sundry Creditors)", "liability", "payable", "ap"),
     ("2100", "Output CGST", "liability", "tax", "output_cgst"),
     ("2110", "Output SGST/UTGST", "liability", "tax", "output_sgst"),
     ("2120", "Output IGST", "liability", "tax", "output_igst"),
+    ("2130", "GST Payable - Reverse Charge", "liability", "tax", "rcm_payable"),
     ("2200", "TDS Payable", "liability", "tax", "tds_payable"),
+    ("2210", "TCS Payable", "liability", "tax", "tcs_payable"),
     ("2300", "Short-term Borrowings", "liability", "loan", None),
     ("3000", "Capital Account", "equity", None, "owner_equity"),
     ("3100", "Drawings", "equity", None, None),
@@ -157,4 +161,15 @@ TDS_SECTIONS = {  # common sections; rates are defaults and editable per bill
     "194I": ("Rent", Decimal("10")),
     "194H": ("Commission / brokerage", Decimal("2")),
     "194Q": ("Purchase of goods", Decimal("0.1")),
+}
+
+# Income-tax TCS (s.206C). Rates are defaults, editable per document. 206C(1H) (sale of goods)
+# was withdrawn from 1 April 2025, so it is not listed.
+TCS_SECTIONS = {
+    "206C(1)-scrap": ("Scrap", Decimal("1")),
+    "206C(1)-timber": ("Timber / forest produce", Decimal("2.5")),
+    "206C(1)-minerals": ("Coal, lignite, iron ore", Decimal("1")),
+    "206C(1)-liquor": ("Alcoholic liquor for human consumption", Decimal("1")),
+    "206C(1)-tendu": ("Tendu leaves", Decimal("5")),
+    "206C(1F)": ("Motor vehicle or notified luxury goods above Rs 10 lakh", Decimal("1")),
 }

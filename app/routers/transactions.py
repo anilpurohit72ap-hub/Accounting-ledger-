@@ -10,6 +10,7 @@ from ..deps import OrgCtx, accountant, admin, viewer
 from ..models import Account, BankRule, BankStatementLine, Contact, Document, InventoryMovement, Item, JournalEntry, JournalLine, Payment, RecurringInvoice, TaxRate
 from ..money import from_minor, to_minor
 from ..schemas import (
+    TransportIn,
     BankCreateIn, BankImportIn, BankLineOut, BankMatchIn, BankPayIn, BankRuleIn, BankRuleOut,
     CreditApplyIn, DocIn, DocOut, DocUpdate, EmailIn, ItemIn, ItemOut, JournalIn, JournalOut, PaymentIn, PaymentOut,
     QuoteStatusIn, RecurringIn, RecurringOut, StockAdjustIn, doc_out, journal_out, payment_out,
@@ -82,6 +83,12 @@ DOC_PATHS = {"invoice": "invoices", "bill": "bills", "credit_note": "credit-note
              "debit_note": "debit-notes", "quote": "quotes"}
 
 
+def _doc_out(ctx: OrgCtx, d: Document) -> DocOut:
+    pays = ctx.db.execute(select(Payment).where(Payment.document_id == d.id).order_by(Payment.id)).scalars().all()
+    orig = ctx.db.get(Document, d.original_id).number if d.original_id else None
+    return doc_out(d, today(), pays, orig)
+
+
 def _doc_routes(doc_type: str, path: str):
     def _get(ctx: OrgCtx, did: int) -> Document:
         d = ctx.db.get(Document, did)
@@ -89,10 +96,7 @@ def _doc_routes(doc_type: str, path: str):
             raise HTTPException(404, f"{docs.LABEL[doc_type]} not found")
         return d
 
-    def _out(ctx: OrgCtx, d: Document) -> DocOut:
-        pays = ctx.db.execute(select(Payment).where(Payment.document_id == d.id).order_by(Payment.id)).scalars().all()
-        orig = ctx.db.get(Document, d.original_id).number if d.original_id else None
-        return doc_out(d, today(), pays, orig)
+    _out = _doc_out
 
     @router.get(f"/{path}", response_model=list[DocOut], name=f"list_{path}")
     def list_docs(status: str | None = None, contact_id: int | None = None, original_id: int | None = None,
@@ -536,6 +540,48 @@ def r_einvoice(did: int, ctx: OrgCtx = Depends(viewer)):
     if not d or d.org_id != ctx.org.id:
         raise HTTPException(404, "Invoice not found")
     return compliance.einvoice_json(ctx.db, ctx.org, d)
+
+
+def _invoice(ctx: OrgCtx, did: int) -> Document:
+    d = ctx.db.get(Document, did)
+    if not d or d.org_id != ctx.org.id or d.doc_type != "invoice":
+        raise HTTPException(404, "Invoice not found")
+    return d
+
+
+@router.put("/invoices/{did}/transport", response_model=DocOut)
+def set_transport(did: int, body: TransportIn, ctx: OrgCtx = Depends(accountant)):
+    """E-way bill details can be added or changed after approval: they do not touch the ledger."""
+    d = _invoice(ctx, did)
+    if d.status == "void":
+        raise LedgerError("This invoice is void")
+    d.transport = docs.clean_transport(body.model_dump(mode="json"))
+    audit(ctx.db, ctx.org.id, ctx.user.id, "transport", "invoice", d.id,
+          {"vehicle": d.transport.get("vehicle_no"), "ewb": d.transport.get("ewb_no")})
+    ctx.db.commit()
+    return _doc_out(ctx, d)
+
+
+@router.get("/invoices/{did}/ewaybill")
+def r_ewaybill(did: int, ctx: OrgCtx = Depends(viewer)):
+    return compliance.ewaybill_json(ctx.db, ctx.org, [_invoice(ctx, did)])
+
+
+@router.get("/reports/ewaybill")
+def r_ewaybill_register(start: date | None = None, end: date | None = None, ctx: OrgCtx = Depends(viewer)):
+    end = end or today()
+    return compliance.ewaybill_register(ctx.db, ctx.org, start or end.replace(day=1), end)
+
+
+@router.get("/reports/ewaybill-json")
+def r_ewaybill_bulk(ids: str = Query(..., pattern=r"^\d+(,\d+)*$"), ctx: OrgCtx = Depends(viewer)):
+    return compliance.ewaybill_json(ctx.db, ctx.org, [_invoice(ctx, int(i)) for i in ids.split(",")[:500]])
+
+
+@router.get("/reports/tcs")
+def r_tcs(start: date | None = None, end: date | None = None, ctx: OrgCtx = Depends(viewer)):
+    end = end or today()
+    return compliance.tcs_report(ctx.db, ctx.org, start or end.replace(day=1), end)
 
 
 @router.get("/reports/1099")

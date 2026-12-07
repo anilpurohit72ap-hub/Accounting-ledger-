@@ -125,7 +125,7 @@ const NAV = [
 ];
 function shell(active, html) {
   const o = S.org;
-  $app.innerHTML = `<div class="layout">
+  draws++; $app.innerHTML = `<div class="layout">
     <nav class="side" id="side">
       <div class="org">${esc(o.name)}<small>${esc(S.meta.countries[o.country].name)} · ${esc(o.base_currency)} · ${esc(o.role)}</small></div>
       ${NAV.map(([k, l]) => (k.startsWith("#") ? `<div class="navhead">${k.slice(1)}</div>` : `<a href="#/${k}" class="${active === k ? "active" : ""}">${l}</a>`)).join("")}
@@ -145,7 +145,7 @@ const isAdmin = () => ["owner", "admin"].includes(S.org?.role);
 function viewLogin(mode = "login", params = new URLSearchParams()) {
   const reg = mode === "register", forgot = mode === "forgot", reset = mode === "reset";
   const title = reg ? "Create your account" : forgot ? "Reset your password" : reset ? "Choose a new password" : "Sign in";
-  $app.innerHTML = `<div class="auth panel">
+  draws++; $app.innerHTML = `<div class="auth panel">
     <h1>${title}</h1>
     <form id="f">
       ${reg ? `<div class="field"><label>Name</label><input name="name" required></div>` : ""}
@@ -182,7 +182,7 @@ function viewLogin(mode = "login", params = new URLSearchParams()) {
 async function viewOrgs() {
   const orgs = await api("/orgs", { org: false });
   const countryOpts = Object.entries(S.meta.countries).map(([k, v]) => opt(k, v.name)).join("");
-  $app.innerHTML = `<div class="auth" style="max-width:640px">
+  draws++; $app.innerHTML = `<div class="auth" style="max-width:640px">
     <div class="panel"><h1>Your businesses</h1>
       ${orgs.length ? `<table>${orgs.map((o) => `<tr class="click" data-id="${o.id}"><td><b>${esc(o.name)}</b><br><span class="muted">${esc(S.meta.countries[o.country].name)} · ${esc(o.base_currency)}</span></td><td class="right"><span class="badge">${esc(o.role)}</span></td></tr>`).join("")}</table>`
         : `<p class="muted">No businesses yet. Create your first one below.</p>`}
@@ -360,10 +360,13 @@ async function viewDocForm(path, id, params = new URLSearchParams()) {
       ${IN ? `<div><label>Place of supply</label><select name="place_of_supply"><option value="">Auto (from contact)</option>${Object.entries(statesFor("IN")).map(([k, v]) => opt(k, `${k} - ${v}`, d.place_of_supply)).join("")}</select></div>` : ""}
       ${IN && cfg.type === "bill" ? `<div><label>TDS section</label><select name="tds_section" id="tdsSec"><option value="">No TDS</option>${Object.entries(tds).map(([k, v]) => opt(k, `${k} · ${v.name} (${v.rate}%)`, d.tds_section)).join("")}</select></div>
         <div><label>TDS rate %</label><input name="tds_rate" id="tdsRate" type="number" step="any" min="0" max="100" value="${esc(d.tds_rate || "")}"></div>` : ""}
+      ${IN && ["invoice", "bill", "quote"].includes(cfg.type) ? `<div><label>TCS (income tax, s.206C)</label><select name="tcs_section" id="tcsSec"><option value="">No TCS</option>${Object.entries(S.meta.tcs_sections || {}).map(([k, v]) => opt(k, `${k} · ${v.name} (${v.rate}%)`, d.tcs_section)).join("")}</select></div>
+        <div id="tcsRateBox"><label>TCS rate %</label><input name="tcs_rate" id="tcsRate" type="number" step="any" min="0" max="100" value="${esc(d.tcs_rate || "")}"></div>` : ""}
+      ${IN && ["invoice", "bill", "quote"].includes(cfg.type) ? `<div style="align-self:end"><label class="check" title="${cfg.sale ? "Your customer pays the GST (e.g. goods transport, legal services to a business)" : "You pay the GST instead of the supplier (e.g. legal fees, freight, unregistered suppliers in notified cases)"}"><input type="checkbox" name="reverse_charge" id="rcm" ${d.reverse_charge ? "checked" : ""}> Reverse charge: ${cfg.sale ? "customer pays the GST" : "we pay the GST"}</label></div>` : ""}
       <div style="align-self:end"><label class="check"><input type="checkbox" name="round_off" ${num(d.round_off) || (!existing && IN) ? "checked" : ""}> Round total to nearest whole ${o.base_currency === "INR" ? "rupee" : "unit"}</label></div>
     </div></div>
     <div class="panel">${editor.html}
-      <div class="totals"><div><span>Subtotal</span><span id="sub"></span></div><div><span>Tax (estimate)</span><span id="tax"></span></div><div class="grand"><span>Total</span><span id="tot"></span></div></div>
+      <div class="totals"><div><span>Subtotal</span><span id="sub"></span></div><div><span id="taxLbl">Tax (estimate)</span><span id="tax"></span></div><div id="tcsRow" style="display:none"><span>TCS</span><span id="tcs"></span></div><div class="grand"><span>Total</span><span id="tot"></span></div></div>
     </div>
     <div class="panel"><label>Notes / terms</label><textarea name="notes">${esc(d.notes || "")}</textarea></div>
     <div class="toolbar"><button type="submit" name="act" value="draft">Save draft</button><button class="primary" type="submit" name="act" value="post">${cfg.type === "quote" ? "Save quote" : "Save & approve"}</button><a href="#/${path}">Cancel</a></div></form>`);
@@ -371,9 +374,15 @@ async function viewDocForm(path, id, params = new URLSearchParams()) {
   const contactSel = document.getElementById("contact");
   const curOf = () => contacts.find((c) => String(c.id) === contactSel.value)?.currency || o.base_currency;
   const ed = editor.bind(curOf, (sub, tax) => {
+    const rcm = document.getElementById("rcm")?.checked;
+    const charged = rcm ? 0 : tax;
+    const tcs = Math.round((sub + charged) * num(document.getElementById("tcsRate")?.value)) / 100;
     document.getElementById("sub").textContent = money(sub, curOf());
     document.getElementById("tax").textContent = money(tax, curOf());
-    document.getElementById("tot").textContent = money(sub + tax, curOf());
+    document.getElementById("taxLbl").textContent = rcm ? "GST under reverse charge (not in total)" : "Tax (estimate)";
+    document.getElementById("tcsRow").style.display = tcs ? "" : "none";
+    document.getElementById("tcs").textContent = money(tcs, curOf());
+    document.getElementById("tot").textContent = money(sub + charged + tcs, curOf());
     const foreign = curOf() !== o.base_currency && !document.getElementById("orig")?.value;
     document.getElementById("fxBox").style.display = foreign ? "" : "none";
     document.getElementById("fxLbl").textContent = `Exchange rate: 1 ${curOf()} = ? ${o.base_currency}`;
@@ -383,6 +392,15 @@ async function viewDocForm(path, id, params = new URLSearchParams()) {
   if (origSel) origSel.onchange = () => { const x = originals.find((r) => String(r.id) === origSel.value); if (x) contactSel.value = x.contact.id; ed.recalc(); };
   const sec = document.getElementById("tdsSec");
   if (sec) sec.onchange = () => { document.getElementById("tdsRate").value = tds[sec.value]?.rate || ""; };
+  const tsec = document.getElementById("tcsSec");
+  if (tsec) {
+    const show = () => (document.getElementById("tcsRateBox").style.display = tsec.value ? "" : "none");
+    tsec.onchange = () => { document.getElementById("tcsRate").value = S.meta.tcs_sections[tsec.value]?.rate || ""; show(); ed.recalc(); };
+    document.getElementById("tcsRate").oninput = ed.recalc;
+    show();
+  }
+  const rcmBox = document.getElementById("rcm");
+  if (rcmBox) rcmBox.onchange = ed.recalc;
 
   document.getElementById("f").onsubmit = run(async (e) => {
     e.preventDefault();
@@ -393,6 +411,8 @@ async function viewDocForm(path, id, params = new URLSearchParams()) {
                    exchange_rate: curOf() !== o.base_currency && !f.original_id ? f.exchange_rate : null };
     if (!body.lines.length) throw new Error("Add at least one line");
     if (cfg.type === "bill" && IN) Object.assign(body, { tds_section: f.tds_section, tds_rate: f.tds_section ? f.tds_rate : null });
+    if (IN && ["invoice", "bill", "quote"].includes(cfg.type)) Object.assign(body, {
+      reverse_charge: !!f.reverse_charge, tcs_section: f.tcs_section, tcs_rate: f.tcs_section ? f.tcs_rate : null });
     if (f.original_id) body.original_id = Number(f.original_id);
     let doc;
     if (existing) {
@@ -427,10 +447,12 @@ async function viewDoc(path, id) {
     if (open && cfg.orig) A.push(`<button class="primary" id="apply">Apply to ${cfg.orig === "invoices" ? "invoice" : "bill"}</button>`, `<button id="pay">Record ${cfg.type === "credit_note" ? "refund" : "refund received"}</button>`);
     if (cfg.type === "invoice" && open) A.push(`<button id="paylink">Online payment link</button>`, `<button id="newcn">Credit note</button>`);
     if (cfg.type === "bill" && open) A.push(`<button id="newdn">Debit note</button>`);
+    if (IN && cfg.type === "invoice" && d.status !== "void") A.push(`<button id="transport">Transport / e-way bill</button>`);
     if (cfg.sale && d.status !== "draft" && d.status !== "void") A.push(`<button id="email">Email${d.emailed_at ? " again" : ""}</button>`);
     if (["open", "partial", "paid"].includes(d.status)) A.push(`<button class="danger" id="void">Void</button>`);
   }
   if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void") A.push(`<button id="einv">e-Invoice JSON</button>`);
+  if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void" && isGoods(d)) A.push(`<button id="ewb">E-way bill JSON</button>`);
   A.push(`<button onclick="window.print()">Print / PDF</button>`);
   const docName = { invoice: IN && o.tax_id ? "Tax Invoice" : "Invoice", bill: "Bill", quote: IN ? "Quotation" : "Quote", credit_note: "Credit Note", debit_note: "Debit Note" }[cfg.type];
   const title = d.status === "draft" && cfg.type !== "quote" ? `Draft ${cfg.one}` : `${docName} ${esc(d.number)}`;
@@ -453,6 +475,9 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
           <tr><td class="muted">${cfg.type === "quote" ? "Valid until" : "Due"}</td><td>${esc(d.due_date)}</td></tr>
           ${d.reference ? `<tr><td class="muted">Reference</td><td>${esc(d.reference)}</td></tr>` : ""}
           ${d.original_number ? `<tr><td class="muted">Against</td><td><a href="#/${cfg.orig}/${d.original_id}">${esc(d.original_number)}</a></td></tr>` : ""}
+          ${IN && ["invoice", "bill", "credit_note", "debit_note", "quote"].includes(cfg.type) ? `<tr><td class="muted">Reverse charge</td><td>${d.reverse_charge ? "<b>Yes</b>" : "No"}</td></tr>` : ""}
+          ${d.transport?.vehicle_no ? `<tr><td class="muted">Vehicle</td><td>${esc(d.transport.vehicle_no)}</td></tr>` : ""}
+          ${d.transport?.ewb_no ? `<tr><td class="muted">E-way bill</td><td>${esc(d.transport.ewb_no)}</td></tr>` : ""}
           ${IN && d.place_of_supply ? `<tr><td class="muted">Place of supply</td><td>${esc(d.place_of_supply)} - ${esc(stateName("IN", d.place_of_supply))}</td></tr>` : ""}
           ${cur !== o.base_currency ? `<tr><td class="muted">Exchange rate</td><td>1 ${esc(cur)} = ${esc(d.exchange_rate)} ${esc(o.base_currency)}</td></tr>` : ""}
         </table></div>
@@ -462,7 +487,8 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
       </tbody></table></div>
       <div class="totals">
         <div><span>Subtotal</span><span>${money(d.subtotal, cur)}</span></div>
-        ${Object.entries(taxLines).map(([k, v]) => `<div><span>${esc(k)}</span><span>${money(v, cur)}</span></div>`).join("")}
+        ${Object.entries(taxLines).map(([k, v]) => `<div><span>${esc(k)}${d.reverse_charge ? " (reverse charge)" : ""}</span><span>${d.reverse_charge ? `<span class="muted">${money(v, cur)}</span>` : money(v, cur)}</span></div>`).join("")}
+        ${num(d.tcs_amount) ? `<div><span>TCS ${esc(d.tcs_section || "")} @ ${esc(num(d.tcs_rate))}%</span><span>${money(d.tcs_amount, cur)}</span></div>` : ""}
         ${num(d.round_off) ? `<div><span>Round off</span><span>${money(d.round_off, cur)}</span></div>` : ""}
         <div class="grand"><span>Total</span><span>${money(d.total, cur)}</span></div>
         ${num(d.tds_amount) ? `<div><span>TDS ${esc(d.tds_section || "")} ${d.tds_rate ? `@ ${esc(num(d.tds_rate))}%` : ""}</span><span>−${money(d.tds_amount, cur)}</span></div>` : ""}
@@ -471,6 +497,7 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
         ${cfg.type !== "quote" ? `<div><b>${cfg.orig ? "Credit remaining" : "Amount due"}</b><b>${money(d.amount_due, cur)}</b></div>` : ""}
       </div>
       <p class="muted" style="text-align:right;margin:.25rem 0 0"><i>${esc(amountInWords(d.total, cur))}</i></p>
+      ${d.reverse_charge ? `<p style="margin-top:.75rem"><b>Tax is payable on reverse charge basis.</b> ${cfg.sale ? "The recipient pays the GST shown to the government; it is not included in the total." : "We pay the GST shown to the government and claim it as input tax credit."}</p>` : ""}
       ${d.notes ? `<p class="who" style="margin-top:1rem">${esc(d.notes)}</p>` : ""}
       ${d.converted_to_id ? `<p class="no-print">Converted to <a href="#/invoices/${d.converted_to_id}">invoice</a>.</p>` : ""}
       ${d.recurring_id ? `<p class="muted no-print">Created from a <a href="#/recurring">recurring schedule</a>.</p>` : ""}
@@ -480,6 +507,7 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
       ${d.payments.map((p) => `<tr><td>${esc(p.number)}</td><td>${esc(p.date)}</td><td>${esc(p.method || "")} ${esc(p.reference || "")}</td><td><span class="badge ${p.status === "void" ? "void" : "paid"}">${esc(p.status)}</span></td><td class="num">${money(p.amount, cur)}</td>
         <td class="right">${canWrite() && p.status !== "void" ? `<button class="link" data-voidpay="${p.id}">Void</button>` : ""}</td></tr>`).join("")}
       </tbody></table></div></div>` : ""}
+    ${IN && cfg.type === "invoice" && ewbNeeded(d) && !d.transport?.ewb_no ? `<div class="panel no-print warn">This invoice moves goods worth more than ₹50,000, so an e-way bill is needed before dispatch. ${d.transport?.distance_km != null && (d.transport.vehicle_no || d.transport.transporter_id) ? `Download the <b>E-way bill JSON</b>, upload it on the e-way bill portal, then add the number under <b>Transport / e-way bill</b>.` : `Add the transport details under <b>Transport / e-way bill</b>.`}</div>` : ""}
     <div id="links"></div>
     ${d.journal_entry_id ? `<p class="muted no-print">Journal entry: <a href="#/journals/${d.journal_entry_id}">view posting</a></p>` : ""}`);
 
@@ -495,6 +523,8 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
   on("newcn", async () => go(`#/credit-notes/new?original=${d.id}`));
   on("newdn", async () => go(`#/debit-notes/new?original=${d.id}`));
   on("einv", async () => download(`einvoice-${d.number}.json`, await api(`/invoices/${d.id}/einvoice`)));
+  on("ewb", async () => download(`ewaybill-${d.number}.json`, await api(`/invoices/${d.id}/ewaybill`)));
+  on("transport", async () => transportDialog(d, reload));
   on("email", async () => dialog(`<form><h2 style="margin-top:0">Email ${esc(d.number)}</h2>
       <div class="field"><label>To</label><input name="to" type="email" value="${esc(c.email || "")}" required></div>
       <div class="field"><label>Subject (optional)</label><input name="subject"></div>
@@ -529,6 +559,36 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
   }
 }
 
+const isGoods = (d) => d.lines.some((l) => !(l.hsn_sac || "").startsWith("99"));
+function ewbNeeded(d) {
+  if (["draft", "void"].includes(d.status)) return false;
+  const goods = d.lines.filter((l) => !(l.hsn_sac || "").startsWith("99")).reduce((t, l) => t + num(l.amount) + num(l.tax_amount), 0);
+  return goods * num(d.exchange_rate) > 50000;
+}
+function transportDialog(d, done) {
+  const t = d.transport || {};
+  dialog(`<form><h2 style="margin-top:0">Transport / e-way bill: ${esc(d.number)}</h2>
+    <div class="grid">
+      <div><label>Mode</label><select name="mode">${[["road", "Road"], ["rail", "Rail"], ["air", "Air"], ["ship", "Ship"]].map(([k, l]) => opt(k, l, t.mode || "road")).join("")}</select></div>
+      <div><label>Distance (km)</label><input name="distance_km" type="number" min="0" max="4000" value="${esc(t.distance_km ?? "")}"></div>
+      <div><label>Vehicle number</label><input name="vehicle_no" placeholder="MH12AB1234" value="${esc(t.vehicle_no || "")}"></div>
+      <div><label>Vehicle type</label><select name="vehicle_type">${opt("regular", "Regular", t.vehicle_type)}${opt("odc", "Over-dimensional cargo", t.vehicle_type)}</select></div>
+      <div><label>Transporter ID (GSTIN/TRANSIN)</label><input name="transporter_id" maxlength="15" value="${esc(t.transporter_id || "")}"></div>
+      <div><label>Transporter name</label><input name="transporter_name" value="${esc(t.transporter_name || "")}"></div>
+      <div><label>LR / RR / AWB number</label><input name="doc_no" value="${esc(t.doc_no || "")}"></div>
+      <div><label>Its date</label><input name="doc_date" type="date" value="${esc(t.doc_date || "")}"></div>
+      <div><label>E-way bill number (after generating)</label><input name="ewb_no" inputmode="numeric" maxlength="12" value="${esc(t.ewb_no || "")}"></div>
+      <div><label>E-way bill date</label><input name="ewb_date" type="date" value="${esc(t.ewb_date || "")}"></div>
+    </div>
+    <p class="muted">Give the vehicle number, or the transporter ID if the transporter will add the vehicle (Part B) later. These details do not change the accounts, so they can be added after approval.</p>
+    <div class="toolbar"><button class="primary">Save</button><button type="button" data-close>Cancel</button></div></form>`,
+  async (f) => {
+    f.distance_km = f.distance_km === null ? null : Number(f.distance_km);
+    await api(`/invoices/${d.id}/transport`, { method: "PUT", body: f });
+    toast("Transport details saved"); done();
+  });
+}
+
 function paymentDialog(path, d) {
   const cfg = DOCS[path];
   const foreign = d.currency !== S.org.base_currency;
@@ -537,7 +597,9 @@ function paymentDialog(path, d) {
   dialog(`<form><h2 style="margin-top:0">Record ${verb}: ${esc(d.number)}</h2>
     <div class="field"><label>Date</label><input type="date" name="date" value="${today()}" required></div>
     <div class="field"><label>Amount (${esc(d.currency)})</label><input type="number" step="0.01" min="0.01" name="amount" value="${esc(d.amount_due)}" required></div>
-    ${IN && cfg.type === "invoice" ? `<div class="field"><label>TDS deducted by customer (optional)</label><input type="number" step="0.01" min="0" name="tds_amount"></div>` : ""}
+    ${IN && cfg.type === "invoice" ? `<div class="field"><label>TDS deducted by customer (optional)</label><input type="number" step="0.01" min="0" name="tds_amount"></div>
+      <div class="field"><label>GST TCS deducted by e-commerce operator (optional)</label><input type="number" step="0.01" min="0" name="tcs_amount"></div>
+      <p class="muted" style="margin-top:0">Amount is what reached the bank. Deductions count towards the invoice and become tax credits.</p>` : ""}
     ${foreign ? `<div class="field"><label>Exchange rate on payment date (1 ${esc(d.currency)} = ? ${esc(S.org.base_currency)})</label><input type="number" step="any" name="exchange_rate" value="${esc(d.exchange_rate)}" required></div>` : ""}
     <div class="field"><label>${["bill", "credit_note"].includes(cfg.type) ? "Paid from" : "Deposit to"}</label><select name="bank_account_id">${banks().map((b) => opt(b.id, `${b.code} ${b.name}`, S.accounts.find((a) => a.system_key === "bank")?.id)).join("")}</select></div>
     <div class="field"><label>Method</label><select name="method">${["Bank transfer", "UPI", "ACH", "Wire", "Check", "Cash", "Card"].map((m) => opt(m, m)).join("")}</select></div>
@@ -545,6 +607,7 @@ function paymentDialog(path, d) {
     <div class="toolbar"><button class="primary">Save</button><button type="button" data-close>Cancel</button></div></form>`,
   async (f) => {
     f.bank_account_id = Number(f.bank_account_id);
+    for (const k of ["tds_amount", "tcs_amount"]) if (f[k] == null) delete f[k];
     await api(`/${path}/${d.id}/payments`, { method: "POST", body: f });
     toast("Payment recorded"); viewDoc(path, d.id);
   });
@@ -868,7 +931,7 @@ async function viewJournalForm() {
 function reportTabs() {
   const IN = S.org.country === "IN";
   return [["pl", "Profit & Loss"], ["bs", "Balance Sheet"], ["cf", "Cash Flow"], ["tb", "Trial Balance"], ["ar", "Receivables"], ["ap", "Payables"],
-    ["tax", IN ? "GST Summary" : "Sales Tax"], ...(IN ? [["gstr1", "GSTR-1"], ["gstr3b", "GSTR-3B"]] : [["1099", "1099"]]),
+    ["tax", IN ? "GST Summary" : "Sales Tax"], ...(IN ? [["gstr1", "GSTR-1"], ["gstr3b", "GSTR-3B"], ["ewb", "E-way bills"], ["tcs", "TCS"]] : [["1099", "1099"]]),
     ["stock", "Stock"], ["bankrec", "Bank Reconciliation"], ["ledger", "General Ledger"]];
 }
 function rowsTable(rows, total, totalLabel) {
@@ -952,6 +1015,40 @@ async function viewReports(tab, params) {
     body = `<p>GSTR-3B for <b>${esc(period)}</b>, GSTIN ${esc(r.gstin || "")}</p>${tbl(r)}
       <p class="muted">"cash payable" is what remains after using input tax credit in the legal set-off order. ${esc(r.note || "")}</p><p><button id="dl">Download as JSON</button></p>`;
     setTimeout(() => (document.getElementById("dl").onclick = () => download(`GSTR3B_${period}.json`, r)));
+  } else if (tab === "ewb") {
+    const s = start || end.slice(0, 8) + "01";
+    const r = await api(`/reports/ewaybill?${qs({ start: s, end })}`);
+    filters = range(s);
+    const ready = r.rows.filter((x) => x.status === "ready");
+    body = `<p class="muted">Invoices that move goods. ${esc(r.note)}</p>
+      <div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="allEwb"></th><th>Invoice</th><th>Date</th><th>Customer</th><th class="num">Value</th><th>Vehicle</th><th>E-way bill</th><th>Status</th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr><td>${x.status === "ready" ? `<input type="checkbox" data-ewb="${x.document_id}">` : ""}</td><td><a href="#/invoices/${x.document_id}">${esc(x.number)}</a></td><td>${esc(x.date)}</td><td>${esc(x.customer)}</td><td class="num">${money(x.value)}</td><td>${esc(x.vehicle_no || "")}</td><td>${esc(x.ewb_no || "")}</td>
+        <td><span class="badge ${{ generated: "paid", ready: "open", "details missing": "overdue" }[x.status] || ""}">${esc(x.status)}</span>${x.status === "details missing" && x.problem ? `<div class="muted">${esc(x.problem)}</div>` : ""}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">No goods invoices in this period</td></tr>`}</tbody></table></div>
+      ${ready.length ? `<p><button class="primary" id="dlEwb">Download JSON for the selected invoices</button></p><p class="muted">On ewaybillgst.gov.in use e-Way Bill → Generate Bulk, upload the file, then add each number on its invoice.</p>` : ""}`;
+    setTimeout(() => {
+      const all = document.getElementById("allEwb");
+      if (all) all.onchange = () => $app.querySelectorAll("[data-ewb]").forEach((c) => (c.checked = all.checked));
+      const b = document.getElementById("dlEwb");
+      if (b) b.onclick = run(async () => {
+        const ids = [...$app.querySelectorAll("[data-ewb]:checked")].map((c) => c.dataset.ewb);
+        if (!ids.length) throw new Error("Select at least one invoice");
+        download(`ewaybills-${s}-to-${end}.json`, await api(`/reports/ewaybill-json?ids=${ids.join(",")}`));
+      });
+    });
+  } else if (tab === "tcs") {
+    const s = start || end.slice(0, 8) + "01";
+    const r = await api(`/reports/tcs?${qs({ start: s, end })}`);
+    filters = range(s);
+    const tbl = (rows, who) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>Document</th><th>Date</th><th>${who}</th><th>PAN</th><th>Section</th><th class="num">Amount</th><th class="num">TCS</th></tr></thead><tbody>
+      ${rows.map((x) => `<tr class="click" onclick="go('#/${x.doc_type === "bill" ? "bills" : "invoices"}/${x.document_id}')"><td>${esc(x.number)}</td><td>${esc(x.date)}</td><td>${esc(x.party)}</td><td>${x.pan ? esc(x.pan) : `<span class="neg">missing</span>`}</td><td>${esc(x.section || "")} ${x.rate ? `@ ${esc(num(x.rate))}%` : ""}</td><td class="num">${money(x.amount)}</td><td class="num">${money(x.tcs)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">None in this period.</p>`;
+    body = `<h2 style="margin-top:0">TCS collected on sales: ${money(r.total_collected)}</h2>
+      ${Object.keys(r.by_section).length ? `<p>${Object.entries(r.by_section).map(([k, v]) => `${esc(k)}: <b>${money(v)}</b>`).join(" · ")}</p>` : ""}
+      ${tbl(r.collected, "Buyer")}
+      ${r.missing_pan.length ? `<p class="neg">PAN not found for: ${[...new Set(r.missing_pan)].map(esc).join(", ")}. Add the GSTIN (it contains the PAN), or a higher TCS rate applies.</p>` : ""}
+      <h2>TCS paid on purchases (claimable): ${money(r.total_paid)}</h2>${tbl(r.paid, "Seller")}
+      <h2>GST TCS deducted by e-commerce operators: ${money(r.total_gst_tcs)}</h2>
+      ${r.gst_tcs.length ? `<table><thead><tr><th>Receipt</th><th>Date</th><th>Operator</th><th>Invoice</th><th class="num">GST TCS</th></tr></thead><tbody>${r.gst_tcs.map((x) => `<tr><td>${esc(x.payment)}</td><td>${esc(x.date)}</td><td>${esc(x.operator)}</td><td>${esc(x.invoice)}</td><td class="num">${money(x.tcs)}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">None in this period.</p>`}
+      <p class="muted">${esc(r.note)}</p>`;
   } else if (tab === "1099") {
     const year = params.get("year") || String(new Date().getFullYear() - (new Date().getMonth() < 2 ? 1 : 0));
     const r = await api(`/reports/1099?${qs({ year })}`);
@@ -1120,13 +1217,15 @@ async function viewSettings() {
 }
 
 // ---------- router ----------
-let renderSeq = 0, renderDone = 0;
+let draws = 0;
+let renderSeq = 0, renderDone = 0, drawsAtDone = 0;
 async function render() {
-  // If an older page finishes loading after a newer one, it has drawn over it: draw the current page again.
+  // If an older page finishes loading after a newer one and draws over it, draw the current page again.
+  // Only then: redrawing for nothing would wipe whatever the user has started typing.
   const seq = ++renderSeq;
   try { await route(); } finally {
-    if (seq === renderSeq) renderDone = seq;
-    else if (renderDone === renderSeq) render();
+    if (seq === renderSeq) { renderDone = seq; drawsAtDone = draws; }
+    else if (renderDone === renderSeq && draws > drawsAtDone) render();
   }
 }
 async function route() {
