@@ -193,15 +193,20 @@ def suggestions(db: Session, org: Organization, line_id: int) -> dict:
     ).all()
     entries = sorted(cands, key=lambda c: abs((c[1].date - ln.date).days))
     doc_types = ("invoice", "debit_note") if ln.amount > 0 else ("bill", "credit_note")
+    # Every open document that this line could pay (partly or fully): exact amounts first, then
+    # documents whose contact is named in the bank description, then the oldest.
+    desc = ln.description.lower()
     open_docs = [d for d in db.execute(select(Document).where(
         Document.org_id == org.id, Document.doc_type.in_(doc_types), Document.status.in_(("open", "partial")),
-        Document.currency == org.base_currency)).scalars() if d.outstanding == abs(ln.amount)]
+        Document.currency == org.base_currency).order_by(Document.due_date)).scalars() if d.outstanding >= abs(ln.amount)]
+    open_docs.sort(key=lambda d: (d.outstanding != abs(ln.amount), d.contact.name.lower() not in desc))
     rule = _matching_rule(db, org, ln)
     return {
         "entries": [{"journal_line_id": jl.id, "entry_id": je.id, "number": je.number, "date": je.date,
                      "memo": je.memo, "amount": from_minor(jl.debit - jl.credit)} for jl, je in entries[:10]],
         "documents": [{"document_id": d.id, "doc_type": d.doc_type, "number": d.number, "contact": d.contact.name,
-                       "amount_due": from_minor(d.outstanding)} for d in open_docs[:10]],
+                       "amount_due": from_minor(d.outstanding), "exact": d.outstanding == abs(ln.amount)}
+                      for d in open_docs[:15]],
         "rule": {"id": rule.id, "name": rule.name, "account_id": rule.account_id, "contact_id": rule.contact_id} if rule else None,
     }
 

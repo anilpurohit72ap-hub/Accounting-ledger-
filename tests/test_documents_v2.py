@@ -293,3 +293,16 @@ def test_missing_system_account_is_adopted(us):
 @pytest.mark.parametrize("path", ["invoices", "bills", "credit-notes", "debit-notes", "quotes"])
 def test_all_document_lists_work(us, path):
     assert us.ok("get", f"/{path}") == []
+
+
+def test_opening_stock_to_equity_not_profit(us):
+    item = us.ok("post", "/items", {"name": "Widget", "kind": "inventory", "sale_price": "20"})
+    equity = us.account("owner_equity")
+    us.ok("post", f"/items/{item['id']}/adjust", {"date": "2026-01-01", "qty_change": "10", "unit_cost": "5",
+                                                   "account_id": equity["id"], "reason": "Opening stock"})
+    assert D(us.account("owner_equity")["balance"]) == 50  # shown as a positive credit balance
+    assert D(us.ok("get", "/reports/profit-loss", params={"start": "2026-01-01", "end": "2026-12-31"})["net_profit"]) == 0
+    r = us.post(f"/items/{item['id']}/adjust", json={"date": "2026-01-02", "qty_change": "1", "unit_cost": "5",
+                                                     "account_id": us.account("ar")["id"]})
+    assert r.status_code == 400
+    integrity(us)

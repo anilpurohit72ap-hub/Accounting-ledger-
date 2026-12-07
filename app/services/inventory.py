@@ -10,7 +10,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import InventoryMovement, Item, Organization
+from ..models import Account, InventoryMovement, Item, Organization
 from ..money import from_minor, to_minor
 from .ledger import Line, LedgerError, audit, post_entry, system_account
 
@@ -78,6 +78,11 @@ def adjust(db: Session, org: Organization, item: Item, *, on: date, qty_change: 
     else:
         value = -cost_of_removal(item, -qty_change)
     inv = system_account(db, org.id, "inventory").id
+    if account_id:
+        acct = db.get(Account, account_id)
+        if acct is None or acct.org_id != org.id or acct.type not in ("expense", "equity", "income") \
+                or acct.subtype == "bank" or acct.system_key == "retained_earnings":
+            raise LedgerError("Use an adjustment expense account, or an equity account for opening stock")
     offset = account_id or system_account(db, org.id, "inventory_adjustment").id
     lines = ([Line(inv, debit=value), Line(offset, credit=value)] if value > 0
              else [Line(offset, debit=-value), Line(inv, credit=-value)])

@@ -110,3 +110,21 @@ def test_match_and_void_releases_match(us):
     assert [ln["description"] for ln in gh] == ["GITHUB subscription"]
     us.ok("post", f"/bank/lines/{gh[0]['id']}/exclude")
     assert us.ok("get", "/bank/lines", params={"account_id": bank, "status": "unmatched"}) == []
+
+
+def test_part_payment_from_statement_line(us):
+    c = us.ok("post", "/contacts", {"kind": "customer", "name": "Acme Corp", "country": "US", "state_code": "CA"})["id"]
+    inv = us.ok("post", "/invoices?post=true", {"contact_id": c, "issue_date": "2026-03-01",
+                                                 "lines": [{"description": "Work", "unit_price": "1000"}]})
+    other = us.ok("post", "/invoices?post=true", {"contact_id": c, "issue_date": "2026-03-02",
+                                                   "lines": [{"description": "Small job", "unit_price": "100"}]})
+    bank = us.account("bank")["id"]
+    us.ok("post", "/bank/import", {"account_id": bank, "content": "Date,Description,Amount\n03/10/2026,ACME CORP PMT,400\n"})
+    line = us.ok("get", "/bank/lines", params={"account_id": bank})[0]
+    s = us.ok("get", f"/bank/lines/{line['id']}/suggestions")
+    ids = [d["document_id"] for d in s["documents"]]
+    assert ids == [inv["id"]] and not s["documents"][0]["exact"]  # the 100 invoice is too small to take 400
+    us.ok("post", f"/bank/lines/{line['id']}/pay", {"document_id": inv["id"]})
+    after = us.ok("get", f"/invoices/{inv['id']}")
+    assert after["status"] == "partial" and D(after["amount_due"]) == 600
+    assert us.ok("get", f"/invoices/{other['id']}")["status"] == "open"

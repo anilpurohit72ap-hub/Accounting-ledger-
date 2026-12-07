@@ -16,6 +16,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
+      APP_URL: ${APP_URL:-http://localhost:8000}   # public address: used in emails and payment webhooks
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     depends_on:
       db: { condition: service_healthy }
 volumes:
