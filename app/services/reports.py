@@ -1,10 +1,11 @@
 """Financial statements and operational reports (all amounts in base currency)."""
+from collections import defaultdict
 from datetime import date
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Account, Contact, Document, JournalEntry, JournalLine, Organization, Payment
+from ..models import Account, Contact, CreditAllocation, Document, JournalEntry, JournalLine, Organization, Payment
 from ..money import convert, from_minor
 from .localization import IN_STATES
 
@@ -161,21 +162,30 @@ def aging(db: Session, org: Organization, doc_type: str, as_of: date) -> dict:
     Only payments dated on or before `as_of` count, so a past date shows the historical position.
     Voided payments are ignored entirely (their reversal shares the payment date).
     """
+    credit_type = {"invoice": "credit_note", "bill": "debit_note"}[doc_type]
     docs = db.execute(
-        select(Document).where(Document.org_id == org.id, Document.doc_type == doc_type,
+        select(Document).where(Document.org_id == org.id, Document.doc_type.in_((doc_type, credit_type)),
                                Document.status.in_(("open", "partial", "paid")), Document.issue_date <= as_of)
     ).scalars().all()
-    paid_by_doc = dict(db.execute(
+    settled: dict[int, int] = defaultdict(int)
+    for did, amt in db.execute(
         select(Payment.document_id, func.coalesce(func.sum(Payment.applied_base), 0))
         .where(Payment.org_id == org.id, Payment.status == "posted", Payment.date <= as_of)
         .group_by(Payment.document_id)
-    ).all())
+    ).all():
+        settled[did] += int(amt)
+    for a in db.execute(select(CreditAllocation).where(
+            CreditAllocation.org_id == org.id, CreditAllocation.status == "posted", CreditAllocation.date <= as_of)).scalars():
+        settled[a.credit_id] += a.credit_base
+        settled[a.target_id] += a.target_base
     by_contact: dict[int, dict] = {}
     totals = {b[0]: 0 for b in BUCKETS}
     for d in docs:
-        outstanding = d.total_base - int(paid_by_doc.get(d.id, 0))
+        outstanding = d.total_base - settled[d.id]
         if outstanding <= 0:
             continue
+        if d.doc_type == credit_type:  # unapplied credits reduce what the contact owes / is owed
+            outstanding = -outstanding
         days = (as_of - d.due_date).days
         bucket = next(name for name, lo, hi in BUCKETS
                       if (lo is None and days <= 0) or (lo is not None and days >= lo and (hi is None or days <= hi)))

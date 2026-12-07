@@ -25,7 +25,8 @@ class Line:
 
 MAX_MINOR = 10**15  # per line; keeps every sum far inside a 64-bit BIGINT
 
-PREFIX = {"invoice": "INV", "bill": "BILL", "journal": "JE", "payment": "PAY"}
+PREFIX = {"invoice": "INV", "bill": "BILL", "journal": "JE", "payment": "PAY",
+          "credit_note": "CN", "debit_note": "DN", "quote": "QT"}
 
 
 def next_number(db: Session, org: Organization, kind: str) -> str:
@@ -55,7 +56,31 @@ def system_account(db: Session, org_id: int, key: str) -> Account:
         select(Account).where(Account.org_id == org_id, Account.system_key == key)
     ).scalar_one_or_none()
     if acct is None:
+        acct = _create_system_account(db, org_id, key)
+    return acct
+
+
+def _create_system_account(db: Session, org_id: int, key: str) -> Account:
+    """Businesses created before a system account existed get it on first use: adopt an
+    unclaimed account with the template's code and type, or add one at a free code."""
+    from .localization import COA
+    org = db.get(Organization, org_id)
+    tpl = next((t for t in COA.get(org.country, []) if t[4] == key), None)
+    if tpl is None:
         raise LedgerError(f"Required system account '{key}' is missing for this organization")
+    code, name, typ, sub, _ = tpl
+    existing = db.execute(select(Account).where(Account.org_id == org_id, Account.code == code)).scalar_one_or_none()
+    if existing is not None and existing.type == typ and existing.system_key is None:
+        existing.system_key, existing.subtype = key, sub
+        db.flush()
+        return existing
+    taken = set(db.execute(select(Account.code).where(Account.org_id == org_id)).scalars())
+    n = int(code)
+    while str(n) in taken:
+        n += 1
+    acct = Account(org_id=org_id, code=str(n), name=name, type=typ, subtype=sub, system_key=key)
+    db.add(acct)
+    db.flush()
     return acct
 
 

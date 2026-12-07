@@ -1,18 +1,21 @@
 """Journal entries, invoices, bills, payments and reports."""
 from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from ..deps import OrgCtx, accountant, viewer
-from ..models import Account, Document, JournalEntry, JournalLine, Payment
-from ..money import to_minor
+from ..models import Account, Document, InventoryMovement, Item, JournalEntry, JournalLine, Payment, RecurringInvoice, TaxRate
+from ..money import from_minor, to_minor
 from ..schemas import (
-    DocIn, DocOut, DocUpdate, JournalIn, JournalOut, PaymentIn, PaymentOut, doc_out, journal_out, payment_out,
+    CreditApplyIn, DocIn, DocOut, DocUpdate, EmailIn, ItemIn, ItemOut, JournalIn, JournalOut, PaymentIn, PaymentOut,
+    QuoteStatusIn, RecurringIn, RecurringOut, StockAdjustIn, doc_out, journal_out, payment_out,
 )
 from ..services import documents as docs
-from ..services import reports
+from ..services import inventory, recurring, reports
+from ..services.email import send_document_email, smtp_configured
 from ..services.ledger import Line, LedgerError, audit, post_entry, reverse_entry
 
 router = APIRouter(prefix="/api/orgs/{org_id}")
@@ -73,20 +76,26 @@ def reverse_journal(jid: int, on_date: date | None = None, ctx: OrgCtx = Depends
     return journal_out(rev)
 
 
-# ---------------- invoices & bills ----------------
+# ---------------- invoices, bills, credit/debit notes, quotes ----------------
+DOC_PATHS = {"invoice": "invoices", "bill": "bills", "credit_note": "credit-notes",
+             "debit_note": "debit-notes", "quote": "quotes"}
+
+
 def _doc_routes(doc_type: str, path: str):
     def _get(ctx: OrgCtx, did: int) -> Document:
         d = ctx.db.get(Document, did)
         if not d or d.org_id != ctx.org.id or d.doc_type != doc_type:
-            raise HTTPException(404, f"{doc_type.title()} not found")
+            raise HTTPException(404, f"{docs.LABEL[doc_type]} not found")
         return d
 
     def _out(ctx: OrgCtx, d: Document) -> DocOut:
         pays = ctx.db.execute(select(Payment).where(Payment.document_id == d.id).order_by(Payment.id)).scalars().all()
-        return doc_out(d, today(), pays)
+        orig = ctx.db.get(Document, d.original_id).number if d.original_id else None
+        return doc_out(d, today(), pays, orig)
 
     @router.get(f"/{path}", response_model=list[DocOut], name=f"list_{path}")
-    def list_docs(status: str | None = None, contact_id: int | None = None, ctx: OrgCtx = Depends(viewer)):
+    def list_docs(status: str | None = None, contact_id: int | None = None, original_id: int | None = None,
+                  ctx: OrgCtx = Depends(viewer)):
         stmt = (select(Document).where(Document.org_id == ctx.org.id, Document.doc_type == doc_type)
                 .options(selectinload(Document.lines), selectinload(Document.contact))
                 .order_by(Document.issue_date.desc(), Document.id.desc()))
@@ -96,12 +105,16 @@ def _doc_routes(doc_type: str, path: str):
             stmt = stmt.where(Document.status == status)
         if contact_id:
             stmt = stmt.where(Document.contact_id == contact_id)
+        if original_id:
+            stmt = stmt.where(Document.original_id == original_id)
         return [doc_out(d, today()) for d in ctx.db.execute(stmt).scalars()]
 
     @router.post(f"/{path}", response_model=DocOut, status_code=201, name=f"create_{path}")
     def create_doc(body: DocIn, post: bool = False, ctx: OrgCtx = Depends(accountant)):
-        d = docs.create_document(ctx.db, ctx.org, doc_type, body.model_dump(), ctx.user.id)
-        if post:
+        data = body.model_dump(exclude_unset=True)
+        data["lines"] = [ln.model_dump(exclude_unset=True) for ln in body.lines]
+        d = docs.create_document(ctx.db, ctx.org, doc_type, data, ctx.user.id)
+        if post and doc_type != "quote":
             docs.post_document(ctx.db, ctx.org, d, ctx.user.id)
         ctx.db.commit()
         return _out(ctx, d)
@@ -112,18 +125,42 @@ def _doc_routes(doc_type: str, path: str):
 
     @router.put(f"/{path}/{{did}}", response_model=DocOut, name=f"update_{path}")
     def update_doc(did: int, body: DocUpdate, ctx: OrgCtx = Depends(accountant)):
-        d = docs.update_draft(ctx.db, ctx.org, _get(ctx, did), body.model_dump(), ctx.user.id)
+        data = body.model_dump(exclude_unset=True)
+        if body.lines is not None:
+            data["lines"] = [ln.model_dump(exclude_unset=True) for ln in body.lines]
+        d = docs.update_draft(ctx.db, ctx.org, _get(ctx, did), data, ctx.user.id)
         ctx.db.commit()
         return _out(ctx, d)
 
     @router.delete(f"/{path}/{{did}}", status_code=204, name=f"delete_{path}")
     def delete_doc(did: int, ctx: OrgCtx = Depends(accountant)):
         d = _get(ctx, did)
-        if d.status != "draft":
+        deletable = ("draft", "sent", "declined") if doc_type == "quote" else ("draft",)
+        if d.status not in deletable:
             raise LedgerError("Only drafts can be deleted; void posted documents instead")
         audit(ctx.db, ctx.org.id, ctx.user.id, "delete", doc_type, d.id, {"number": d.number})
         ctx.db.delete(d)
         ctx.db.commit()
+
+    @router.post(f"/{path}/{{did}}/email", name=f"email_{path}")
+    def email_doc(did: int, body: EmailIn, ctx: OrgCtx = Depends(accountant)):
+        to = send_document_email(ctx.db, ctx.org, _get(ctx, did), body.to, body.subject, body.message, ctx.user.id)
+        ctx.db.commit()
+        return {"sent_to": to, "delivered": smtp_configured()}
+
+    if doc_type == "quote":
+        @router.post(f"/{path}/{{did}}/status", response_model=DocOut, name="quote_status")
+        def quote_status(did: int, body: QuoteStatusIn, ctx: OrgCtx = Depends(accountant)):
+            d = docs.set_quote_status(ctx.db, ctx.org, _get(ctx, did), body.status, ctx.user.id)
+            ctx.db.commit()
+            return _out(ctx, d)
+
+        @router.post(f"/{path}/{{did}}/convert", response_model=DocOut, status_code=201, name="quote_convert")
+        def quote_convert(did: int, issue_date: date | None = None, ctx: OrgCtx = Depends(accountant)):
+            inv = docs.convert_quote(ctx.db, ctx.org, _get(ctx, did), ctx.user.id, issue_date)
+            ctx.db.commit()
+            return doc_out(inv, today())
+        return
 
     @router.post(f"/{path}/{{did}}/post", response_model=DocOut, name=f"post_{path}")
     def post_doc(did: int, ctx: OrgCtx = Depends(accountant)):
@@ -143,9 +180,179 @@ def _doc_routes(doc_type: str, path: str):
         ctx.db.commit()
         return payment_out(p)
 
+    if doc_type in docs.CREDIT_TARGET:
+        @router.post(f"/{path}/{{did}}/apply", response_model=DocOut, name=f"apply_{path}")
+        def apply_doc(did: int, body: CreditApplyIn, ctx: OrgCtx = Depends(accountant)):
+            credit = _get(ctx, did)
+            target = ctx.db.get(Document, body.target_id)
+            if not target or target.org_id != ctx.org.id:
+                raise HTTPException(404, "Document not found")
+            docs.apply_credit(ctx.db, ctx.org, credit, target, to_minor(body.amount), ctx.user.id)
+            ctx.db.commit()
+            return _out(ctx, credit)
 
-_doc_routes("invoice", "invoices")
-_doc_routes("bill", "bills")
+
+for _t, _p in DOC_PATHS.items():
+    _doc_routes(_t, _p)
+
+
+# ---------------- items & inventory ----------------
+def _item(ctx: OrgCtx, item_id: int) -> Item:
+    it = ctx.db.get(Item, item_id)
+    if not it or it.org_id != ctx.org.id:
+        raise HTTPException(404, "Item not found")
+    return it
+
+
+def _check_item_refs(ctx: OrgCtx, data: dict) -> None:
+    for key, types in (("income_account_id", {"income"}), ("expense_account_id", {"expense", "asset"})):
+        if data.get(key):
+            a = ctx.db.get(Account, data[key])
+            if not a or a.org_id != ctx.org.id or a.type not in types:
+                raise LedgerError(f"{key}: account not found or of the wrong type")
+    if data.get("tax_rate_id"):
+        t = ctx.db.get(TaxRate, data["tax_rate_id"])
+        if not t or t.org_id != ctx.org.id:
+            raise LedgerError("Tax rate not found")
+
+
+@router.get("/items", response_model=list[ItemOut])
+def list_items(ctx: OrgCtx = Depends(viewer)):
+    return ctx.db.execute(select(Item).where(Item.org_id == ctx.org.id).order_by(Item.name)).scalars().all()
+
+
+@router.post("/items", response_model=ItemOut, status_code=201)
+def create_item(body: ItemIn, ctx: OrgCtx = Depends(accountant)):
+    data = body.model_dump()
+    _check_item_refs(ctx, data)
+    it = Item(org_id=ctx.org.id, qty_on_hand=Decimal(0), stock_value=0, **data)
+    ctx.db.add(it)
+    ctx.db.flush()
+    audit(ctx.db, ctx.org.id, ctx.user.id, "create", "item", it.id, {"name": it.name})
+    ctx.db.commit()
+    return it
+
+
+@router.get("/items/{item_id}", response_model=ItemOut)
+def get_item(item_id: int, ctx: OrgCtx = Depends(viewer)):
+    return _item(ctx, item_id)
+
+
+@router.put("/items/{item_id}", response_model=ItemOut)
+def update_item(item_id: int, body: ItemIn, ctx: OrgCtx = Depends(accountant)):
+    it = _item(ctx, item_id)
+    data = body.model_dump()
+    if data["kind"] != it.kind and (it.qty_on_hand != 0 or it.stock_value != 0):
+        raise LedgerError("Cannot change the type of an item that has stock")
+    _check_item_refs(ctx, data)
+    for k, v in data.items():
+        setattr(it, k, v)
+    audit(ctx.db, ctx.org.id, ctx.user.id, "update", "item", it.id)
+    ctx.db.commit()
+    return it
+
+
+@router.post("/items/{item_id}/adjust", response_model=ItemOut)
+def adjust_item(item_id: int, body: StockAdjustIn, ctx: OrgCtx = Depends(accountant)):
+    it = _item(ctx, item_id)
+    if body.account_id:
+        a = ctx.db.get(Account, body.account_id)
+        if not a or a.org_id != ctx.org.id or a.subtype in ("bank", "receivable", "payable", "inventory"):
+            raise LedgerError("Choose an expense or equity account for the adjustment")
+    inventory.adjust(ctx.db, ctx.org, it, on=body.date, qty_change=body.qty_change, unit_cost=body.unit_cost,
+                     account_id=body.account_id, reason=body.reason, user_id=ctx.user.id)
+    ctx.db.commit()
+    return it
+
+
+@router.get("/items/{item_id}/movements")
+def item_movements(item_id: int, ctx: OrgCtx = Depends(viewer)):
+    _item(ctx, item_id)
+    rows = ctx.db.execute(select(InventoryMovement).where(InventoryMovement.item_id == item_id)
+                          .order_by(InventoryMovement.date, InventoryMovement.id)).scalars()
+    qty, out = Decimal(0), []
+    for m in rows:
+        qty += m.qty
+        out.append({"date": m.date, "qty": m.qty, "value": from_minor(m.value), "balance_qty": qty,
+                    "source_type": m.source_type, "source_id": m.source_id, "note": m.note})
+    return out
+
+
+@router.get("/reports/stock")
+def r_stock(as_of: date | None = None, ctx: OrgCtx = Depends(viewer)):
+    return inventory.stock_report(ctx.db, ctx.org, as_of or today())
+
+
+# ---------------- recurring invoices ----------------
+def _recurring(ctx: OrgCtx, rid: int) -> RecurringInvoice:
+    r = ctx.db.get(RecurringInvoice, rid)
+    if not r or r.org_id != ctx.org.id:
+        raise HTTPException(404, "Recurring invoice not found")
+    return r
+
+
+def _recurring_data(ctx: OrgCtx, body: RecurringIn) -> dict:
+    data = body.model_dump(mode="json")
+    tpl_keys = ("currency", "exchange_rate", "place_of_supply", "notes", "round_off")
+    template = {k: data.pop(k) for k in tpl_keys}
+    template["lines"] = [ln.model_dump(mode="json", exclude_unset=True) for ln in body.lines]
+    data.pop("lines")
+    data["template"] = template
+    data["start_date"], data["end_date"] = body.start_date, body.end_date
+    recurring.validate(data)
+    # dry run: the template must produce a valid invoice
+    with ctx.db.begin_nested() as sp:
+        docs.create_document(ctx.db, ctx.org, "invoice", {
+            "contact_id": body.contact_id, "issue_date": body.start_date, **{k: template[k] for k in tpl_keys},
+            "lines": template["lines"]}, None)
+        sp.rollback()
+    return data
+
+
+@router.get("/recurring", response_model=list[RecurringOut])
+def list_recurring(ctx: OrgCtx = Depends(viewer)):
+    return ctx.db.execute(select(RecurringInvoice).where(RecurringInvoice.org_id == ctx.org.id)
+                          .order_by(RecurringInvoice.next_date)).scalars().all()
+
+
+@router.post("/recurring", response_model=RecurringOut, status_code=201)
+def create_recurring(body: RecurringIn, ctx: OrgCtx = Depends(accountant)):
+    data = _recurring_data(ctx, body)
+    r = RecurringInvoice(org_id=ctx.org.id, next_date=body.start_date, **data)
+    ctx.db.add(r)
+    ctx.db.flush()
+    audit(ctx.db, ctx.org.id, ctx.user.id, "create", "recurring", r.id, {"name": r.name})
+    ctx.db.commit()
+    return r
+
+
+@router.put("/recurring/{rid}", response_model=RecurringOut)
+def update_recurring(rid: int, body: RecurringIn, ctx: OrgCtx = Depends(accountant)):
+    r = _recurring(ctx, rid)
+    data = _recurring_data(ctx, body)
+    for k, v in data.items():
+        setattr(r, k, v)
+    if r.occurrences == 0:
+        r.next_date = r.start_date
+    audit(ctx.db, ctx.org.id, ctx.user.id, "update", "recurring", r.id)
+    ctx.db.commit()
+    return r
+
+
+@router.delete("/recurring/{rid}", status_code=204)
+def delete_recurring(rid: int, ctx: OrgCtx = Depends(accountant)):
+    r = _recurring(ctx, rid)
+    audit(ctx.db, ctx.org.id, ctx.user.id, "delete", "recurring", r.id, {"name": r.name})
+    ctx.db.delete(r)
+    ctx.db.commit()
+
+
+@router.post("/recurring/run")
+def run_recurring(ctx: OrgCtx = Depends(accountant)):
+    """Generate any invoices that are due now (the server also does this automatically)."""
+    ctx.db.commit()
+    ids = recurring.run_due(ctx.db, today(), org_id=ctx.org.id)
+    return {"created": ids}
 
 
 # ---------------- payments ----------------

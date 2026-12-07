@@ -51,6 +51,13 @@ class Organization(Base):
     seq_bill: Mapped[int] = mapped_column(Integer, default=1)
     seq_journal: Mapped[int] = mapped_column(Integer, default=1)
     seq_payment: Mapped[int] = mapped_column(Integer, default=1)
+    seq_credit_note: Mapped[int] = mapped_column(Integer, default=1)
+    seq_debit_note: Mapped[int] = mapped_column(Integer, default=1)
+    seq_quote: Mapped[int] = mapped_column(Integer, default=1)
+    city: Mapped[str | None] = mapped_column(String(100))
+    postal_code: Mapped[str | None] = mapped_column(String(20))
+    email: Mapped[str | None] = mapped_column(String(255))
+    phone: Mapped[str | None] = mapped_column(String(50))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -95,6 +102,9 @@ class Contact(Base):
     tax_id: Mapped[str | None] = mapped_column(String(30))
     address: Mapped[str | None] = mapped_column(Text)
     currency: Mapped[str] = mapped_column(String(3))
+    city: Mapped[str | None] = mapped_column(String(100))
+    postal_code: Mapped[str | None] = mapped_column(String(20))
+    is_1099: Mapped[bool] = mapped_column(Boolean, default=False)  # US: vendor gets a 1099-NEC
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -149,7 +159,7 @@ class Document(Base):
     __table_args__ = (UniqueConstraint("org_id", "doc_type", "number"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
-    doc_type: Mapped[str] = mapped_column(String(10))  # invoice | bill
+    doc_type: Mapped[str] = mapped_column(String(20))  # invoice | bill | credit_note | debit_note | quote
     number: Mapped[str] = mapped_column(String(30))
     reference: Mapped[str | None] = mapped_column(String(100))  # PO / vendor bill number
     contact_id: Mapped[int] = mapped_column(ForeignKey("contacts.id"))
@@ -167,8 +177,27 @@ class Document(Base):
     amount_paid_base: Mapped[int] = mapped_column(BigInteger, default=0)
     journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
     notes: Mapped[str | None] = mapped_column(Text)
+    # credit/debit notes point at the invoice/bill they adjust; quotes point at the invoice made from them
+    original_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"))
+    converted_to_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"))
+    recurring_id: Mapped[int | None] = mapped_column(Integer)
+    amount_credited: Mapped[int] = mapped_column(BigInteger, default=0)  # part of amount_paid settled by credits
+    round_off: Mapped[int] = mapped_column(BigInteger, default=0)       # included in total
+    tds_section: Mapped[str | None] = mapped_column(String(20))
+    tds_rate: Mapped[Decimal | None] = mapped_column(DecimalText)
+    tds_amount: Mapped[int] = mapped_column(BigInteger, default=0)      # withheld from vendor (bills)
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     contact: Mapped[Contact] = relationship()
+
+    @property
+    def due_total(self) -> int:
+        """What the contact settles in cash/credits: total less TDS withheld."""
+        return self.total - (self.tds_amount or 0)
+
+    @property
+    def outstanding(self) -> int:
+        return self.due_total - self.amount_paid
     lines: Mapped[list["DocumentLine"]] = relationship(
         back_populates="document", cascade="all, delete-orphan", order_by="DocumentLine.position"
     )
@@ -185,6 +214,8 @@ class DocumentLine(Base):
     unit_price: Mapped[Decimal] = mapped_column(DecimalText)
     account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
     tax_rate_id: Mapped[int | None] = mapped_column(ForeignKey("tax_rates.id"))
+    item_id: Mapped[int | None] = mapped_column(ForeignKey("items.id"))
+    unit: Mapped[str | None] = mapped_column(String(20))
     amount: Mapped[int] = mapped_column(BigInteger)       # net, minor units, doc currency
     tax_amount: Mapped[int] = mapped_column(BigInteger)
     tax_detail: Mapped[dict] = mapped_column(JSON, default=dict)  # {"output_cgst": 900, ...}
@@ -206,6 +237,7 @@ class Payment(Base):
     method: Mapped[str | None] = mapped_column(String(30))
     reference: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(10), default="posted")  # posted | void
+    tds_amount: Mapped[int] = mapped_column(BigInteger, default=0)  # TDS the customer deducted (India)
     journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     document: Mapped[Document] = relationship()
@@ -221,3 +253,83 @@ class AuditLog(Base):
     entity_id: Mapped[int | None] = mapped_column(Integer)
     detail: Mapped[dict | None] = mapped_column(JSON)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Item(Base):
+    """Product or service. Inventory items track quantity and value (weighted-average cost)."""
+    __tablename__ = "items"
+    __table_args__ = (UniqueConstraint("org_id", "sku"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    sku: Mapped[str | None] = mapped_column(String(60))
+    kind: Mapped[str] = mapped_column(String(15))  # service | inventory | non_inventory
+    description: Mapped[str | None] = mapped_column(Text)
+    unit: Mapped[str | None] = mapped_column(String(20))  # e.g. NOS, KGS, HRS
+    hsn_sac: Mapped[str | None] = mapped_column(String(10))
+    sale_price: Mapped[Decimal | None] = mapped_column(DecimalText)
+    purchase_price: Mapped[Decimal | None] = mapped_column(DecimalText)
+    income_account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id"))
+    expense_account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id"))
+    tax_rate_id: Mapped[int | None] = mapped_column(ForeignKey("tax_rates.id"))
+    qty_on_hand: Mapped[Decimal] = mapped_column(DecimalText, default=Decimal(0))
+    stock_value: Mapped[int] = mapped_column(BigInteger, default=0)  # base currency minor units
+    reorder_level: Mapped[Decimal | None] = mapped_column(DecimalText)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    @property
+    def tracked(self) -> bool:
+        return self.kind == "inventory"
+
+
+class InventoryMovement(Base):
+    __tablename__ = "inventory_movements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id"), index=True)
+    date: Mapped[date] = mapped_column(Date)
+    qty: Mapped[Decimal] = mapped_column(DecimalText)   # + in, - out
+    value: Mapped[int] = mapped_column(BigInteger)      # base currency, signed
+    source_type: Mapped[str] = mapped_column(String(20))  # invoice|bill|credit_note|debit_note|adjustment|void
+    source_id: Mapped[int | None] = mapped_column(Integer)
+    note: Mapped[str | None] = mapped_column(Text)
+    journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CreditAllocation(Base):
+    """Part of a credit note (or vendor debit note) applied against an invoice (or bill)."""
+    __tablename__ = "credit_allocations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    credit_id: Mapped[int] = mapped_column(ForeignKey("documents.id"), index=True)
+    target_id: Mapped[int] = mapped_column(ForeignKey("documents.id"), index=True)
+    date: Mapped[date] = mapped_column(Date)
+    amount: Mapped[int] = mapped_column(BigInteger)        # document currency
+    credit_base: Mapped[int] = mapped_column(BigInteger)   # base relieved on the credit note
+    target_base: Mapped[int] = mapped_column(BigInteger)   # base relieved on the invoice/bill
+    fx_journal_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
+    status: Mapped[str] = mapped_column(String(10), default="posted")  # posted | void
+
+
+class RecurringInvoice(Base):
+    __tablename__ = "recurring_invoices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    contact_id: Mapped[int] = mapped_column(ForeignKey("contacts.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    frequency: Mapped[str] = mapped_column(String(10))   # week | month | quarter | year
+    interval: Mapped[int] = mapped_column(Integer, default=1)
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    next_date: Mapped[date] = mapped_column(Date, index=True)
+    occurrences: Mapped[int] = mapped_column(Integer, default=0)
+    due_days: Mapped[int] = mapped_column(Integer, default=30)
+    auto_approve: Mapped[bool] = mapped_column(Boolean, default=False)
+    auto_email: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    template: Mapped[dict] = mapped_column(JSON)  # lines, notes, currency, exchange_rate, place_of_supply, round_off
+    last_document_id: Mapped[int | None] = mapped_column(Integer)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    contact: Mapped[Contact] = relationship()

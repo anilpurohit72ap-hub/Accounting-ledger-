@@ -2,6 +2,7 @@ import os
 
 # Set TEST_DATABASE_URL to run the suite against PostgreSQL (default: in-memory SQLite).
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "sqlite://")
+os.environ["RUN_SCHEDULER"] = "0"
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-at-least-32-bytes")
 
 import pytest  # noqa: E402

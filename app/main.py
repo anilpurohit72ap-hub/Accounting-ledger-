@@ -1,3 +1,7 @@
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
 from decimal import InvalidOperation
 from pathlib import Path
 
@@ -12,6 +16,7 @@ from .routers import core, transactions
 from .services.ledger import LedgerError
 
 STATIC = Path(__file__).parent / "static"
+log = logging.getLogger(__name__)
 
 
 def init_db() -> None:
@@ -23,8 +28,40 @@ def init_db() -> None:
         Base.metadata.create_all(conn)
 
 
+async def _scheduler(interval: int) -> None:
+    """Background jobs: generate due recurring invoices. Safe across workers (row locks)."""
+    from datetime import date
+
+    from .db import SessionLocal
+    from .services.recurring import run_due
+
+    def tick():
+        db = SessionLocal()
+        try:
+            run_due(db, date.today())
+        finally:
+            db.close()
+
+    while True:
+        try:
+            await asyncio.to_thread(tick)
+        except Exception:  # noqa: BLE001 - keep the scheduler alive
+            log.exception("scheduled job failed")
+        await asyncio.sleep(interval)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = None
+    if os.getenv("RUN_SCHEDULER", "1") == "1":
+        task = asyncio.create_task(_scheduler(int(os.getenv("SCHEDULER_INTERVAL_SECONDS", "900"))))
+    yield
+    if task:
+        task.cancel()
+
+
 def create_app(create_tables: bool = True) -> FastAPI:
-    app = FastAPI(title="Ledger - Small Business Accounting", version="0.1.0",
+    app = FastAPI(title="Ledger - Small Business Accounting", version="0.2.0", lifespan=lifespan,
                   description="Double-entry accounting for small businesses in the US and India.")
 
     if create_tables:

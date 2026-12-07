@@ -96,8 +96,9 @@ def update_org(body: OrgUpdate, ctx: OrgCtx = Depends(admin)):
         org.tax_id = tid
     if body.name:
         org.name = body.name
-    if body.address is not None:
-        org.address = body.address
+    for field in ("address", "city", "postal_code", "email", "phone"):
+        if getattr(body, field) is not None:
+            setattr(org, field, getattr(body, field) or None)
     if body.clear_lock_date:
         org.lock_date = None
     elif body.lock_date:
