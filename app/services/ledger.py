@@ -183,6 +183,11 @@ def reverse_entry(
         ],
     )
     entry.reversed_by_id = rev.id
+    # a reversed entry no longer explains a bank statement line: release any matches
+    from ..models import BankStatementLine
+    line_ids = [ln.id for ln in entry.lines]
+    for bl in db.execute(select(BankStatementLine).where(BankStatementLine.journal_line_id.in_(line_ids))).scalars():
+        bl.journal_line_id, bl.status = None, "unmatched"
     return rev
 
 

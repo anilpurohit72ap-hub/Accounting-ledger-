@@ -7,14 +7,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from ..deps import OrgCtx, accountant, viewer
-from ..models import Account, Document, InventoryMovement, Item, JournalEntry, JournalLine, Payment, RecurringInvoice, TaxRate
+from ..models import Account, BankRule, BankStatementLine, Contact, Document, InventoryMovement, Item, JournalEntry, JournalLine, Payment, RecurringInvoice, TaxRate
 from ..money import from_minor, to_minor
 from ..schemas import (
+    BankCreateIn, BankImportIn, BankLineOut, BankMatchIn, BankPayIn, BankRuleIn, BankRuleOut,
     CreditApplyIn, DocIn, DocOut, DocUpdate, EmailIn, ItemIn, ItemOut, JournalIn, JournalOut, PaymentIn, PaymentOut,
     QuoteStatusIn, RecurringIn, RecurringOut, StockAdjustIn, doc_out, journal_out, payment_out,
 )
 from ..services import documents as docs
-from ..services import inventory, recurring, reports
+from ..services import banking, inventory, recurring, reports
 from ..services.email import send_document_email, smtp_configured
 from ..services.ledger import Line, LedgerError, audit, post_entry, reverse_entry
 
@@ -353,6 +354,107 @@ def run_recurring(ctx: OrgCtx = Depends(accountant)):
     ctx.db.commit()
     ids = recurring.run_due(ctx.db, today(), org_id=ctx.org.id)
     return {"created": ids}
+
+
+# ---------------- banking ----------------
+@router.post("/bank/import")
+def bank_import(body: BankImportIn, ctx: OrgCtx = Depends(accountant)):
+    r = banking.import_statement(ctx.db, ctx.org, body.account_id, body.format, body.content, ctx.user.id)
+    ctx.db.commit()
+    return r
+
+
+@router.get("/bank/lines", response_model=list[BankLineOut])
+def bank_lines(account_id: int, status: str | None = None, ctx: OrgCtx = Depends(viewer)):
+    stmt = (select(BankStatementLine).where(BankStatementLine.org_id == ctx.org.id,
+                                            BankStatementLine.bank_account_id == account_id)
+            .order_by(BankStatementLine.date.desc(), BankStatementLine.id.desc()))
+    if status:
+        stmt = stmt.where(BankStatementLine.status == status)
+    return ctx.db.execute(stmt).scalars().all()
+
+
+@router.get("/bank/lines/{lid}/suggestions")
+def bank_suggestions(lid: int, ctx: OrgCtx = Depends(viewer)):
+    return banking.suggestions(ctx.db, ctx.org, lid)
+
+
+@router.post("/bank/lines/{lid}/match", response_model=BankLineOut)
+def bank_match(lid: int, body: BankMatchIn, ctx: OrgCtx = Depends(accountant)):
+    ln = banking.match(ctx.db, ctx.org, lid, body.journal_line_id, ctx.user.id)
+    ctx.db.commit()
+    return ln
+
+
+@router.post("/bank/lines/{lid}/create", response_model=BankLineOut)
+def bank_create(lid: int, body: BankCreateIn, ctx: OrgCtx = Depends(accountant)):
+    ln = banking.create_transaction(ctx.db, ctx.org, lid, body.account_id, body.contact_id, body.description, ctx.user.id)
+    ctx.db.commit()
+    return ln
+
+
+@router.post("/bank/lines/{lid}/pay", response_model=BankLineOut)
+def bank_pay(lid: int, body: BankPayIn, ctx: OrgCtx = Depends(accountant)):
+    ln = banking.pay_document(ctx.db, ctx.org, lid, body.document_id, ctx.user.id)
+    ctx.db.commit()
+    return ln
+
+
+@router.post("/bank/lines/{lid}/exclude", response_model=BankLineOut)
+def bank_exclude(lid: int, ctx: OrgCtx = Depends(accountant)):
+    ln = banking.exclude(ctx.db, ctx.org, lid, ctx.user.id)
+    ctx.db.commit()
+    return ln
+
+
+@router.post("/bank/lines/{lid}/unmatch", response_model=BankLineOut)
+def bank_unmatch(lid: int, ctx: OrgCtx = Depends(accountant)):
+    ln = banking.unmatch(ctx.db, ctx.org, lid, ctx.user.id)
+    ctx.db.commit()
+    return ln
+
+
+@router.post("/bank/auto-reconcile")
+def bank_auto(account_id: int, ctx: OrgCtx = Depends(accountant)):
+    r = banking.auto_reconcile(ctx.db, ctx.org, account_id, ctx.user.id)
+    ctx.db.commit()
+    return r
+
+
+@router.get("/bank/rules", response_model=list[BankRuleOut])
+def bank_rules(ctx: OrgCtx = Depends(viewer)):
+    return ctx.db.execute(select(BankRule).where(BankRule.org_id == ctx.org.id)
+                          .order_by(BankRule.priority, BankRule.id)).scalars().all()
+
+
+@router.post("/bank/rules", response_model=BankRuleOut, status_code=201)
+def bank_rule_create(body: BankRuleIn, ctx: OrgCtx = Depends(accountant)):
+    a = ctx.db.get(Account, body.account_id)
+    if not a or a.org_id != ctx.org.id or a.system_key in ("ar", "ap") or a.subtype in ("bank", "inventory"):
+        raise LedgerError("Choose an income, expense or other account for the rule")
+    if body.contact_id:
+        c = ctx.db.get(Contact, body.contact_id)
+        if not c or c.org_id != ctx.org.id:
+            raise LedgerError("Contact not found")
+    r = BankRule(org_id=ctx.org.id, **body.model_dump())
+    ctx.db.add(r)
+    ctx.db.commit()
+    return r
+
+
+@router.delete("/bank/rules/{rid}", status_code=204)
+def bank_rule_delete(rid: int, ctx: OrgCtx = Depends(accountant)):
+    r = ctx.db.get(BankRule, rid)
+    if not r or r.org_id != ctx.org.id:
+        raise HTTPException(404, "Rule not found")
+    ctx.db.delete(r)
+    ctx.db.commit()
+
+
+@router.get("/reports/bank-reconciliation")
+def r_bank_rec(account_id: int, as_of: date | None = None, statement_balance: Decimal | None = None,
+               ctx: OrgCtx = Depends(viewer)):
+    return banking.reconciliation(ctx.db, ctx.org, account_id, as_of or today(), statement_balance)
 
 
 # ---------------- payments ----------------

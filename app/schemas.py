@@ -483,3 +483,59 @@ class RecurringOut(BaseModel):
     template: dict
     last_document_id: int | None
     last_error: str | None
+
+
+# ---- banking ----
+class BankImportIn(BaseModel):
+    account_id: int
+    format: Literal["csv", "ofx"] = "csv"
+    content: str = Field(min_length=1, max_length=5_000_000)
+
+
+class BankLineOut(ORM):
+    id: int
+    bank_account_id: int
+    date: date
+    description: str
+    reference: str | None
+    amount: Money
+    status: str
+    journal_line_id: int | None
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def minor(cls, v):
+        return from_minor(v) if isinstance(v, int) else v
+
+
+class BankMatchIn(BaseModel):
+    journal_line_id: int
+
+
+class BankCreateIn(BaseModel):
+    account_id: int
+    contact_id: int | None = None
+    description: str | None = None
+
+
+class BankPayIn(BaseModel):
+    document_id: int
+
+
+class BankRuleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    match_text: str = Field(min_length=1, max_length=200)
+    direction: Literal["any", "in", "out"] = "any"
+    account_id: int
+    contact_id: int | None = None
+    priority: int = 100
+
+
+class BankRuleOut(ORM):
+    id: int
+    name: str
+    match_text: str
+    direction: str
+    account_id: int
+    contact_id: int | None
+    priority: int

@@ -333,3 +333,33 @@ class RecurringInvoice(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     contact: Mapped[Contact] = relationship()
+
+
+class BankStatementLine(Base):
+    __tablename__ = "bank_statement_lines"
+    __table_args__ = (UniqueConstraint("org_id", "bank_account_id", "fingerprint"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    bank_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), index=True)
+    date: Mapped[date] = mapped_column(Date)
+    description: Mapped[str] = mapped_column(Text)
+    reference: Mapped[str | None] = mapped_column(String(100))
+    amount: Mapped[int] = mapped_column(BigInteger)  # + money in, - money out (base currency)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    import_batch: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(10), default="unmatched")  # unmatched | matched | excluded
+    journal_line_id: Mapped[int | None] = mapped_column(ForeignKey("journal_lines.id"), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BankRule(Base):
+    """'If the description contains X, post it to account Y' for recurring bank items."""
+    __tablename__ = "bank_rules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    match_text: Mapped[str] = mapped_column(String(200))
+    direction: Mapped[str] = mapped_column(String(5), default="any")  # any | in | out
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    contact_id: Mapped[int | None] = mapped_column(ForeignKey("contacts.id"))
+    priority: Mapped[int] = mapped_column(Integer, default=100)
