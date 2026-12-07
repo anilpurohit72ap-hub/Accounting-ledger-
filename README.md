@@ -85,3 +85,13 @@ tests/
 5. **Products**: items & inventory, recurring invoices, quotes/estimates, emailing invoices, online payments (Stripe / Razorpay)
 6. **Scale and go global**: more countries via `localization.py` (VAT for UK/EU/UAE), data residency per region, a mobile app
 7. Year-end close (move earnings into retained earnings), budgets, cash-flow statement, multi-currency bank accounts
+
+## Testing against PostgreSQL
+
+```bash
+createdb ledger_test
+TEST_DATABASE_URL=postgresql+psycopg://user:pass@localhost:5432/ledger_test pytest -q
+```
+
+`tests/test_concurrency.py` runs only on PostgreSQL. It checks that parallel requests get unique,
+gap-free document numbers and cannot overpay an invoice.

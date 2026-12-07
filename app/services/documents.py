@@ -118,6 +118,7 @@ def update_draft(db: Session, org: Organization, doc: Document, data: dict, user
 
 def post_document(db: Session, org: Organization, doc: Document, user_id: int) -> Document:
     """Approve a draft: write its journal entry."""
+    _lock(db, doc)
     if doc.status != "draft":
         raise LedgerError(f"Document is already {doc.status}")
     if doc.total <= 0:
@@ -168,6 +169,7 @@ def post_document(db: Session, org: Organization, doc: Document, user_id: int) -
 
 
 def void_document(db: Session, org: Organization, doc: Document, user_id: int, on_date: date | None = None) -> Document:
+    _lock(db, doc)
     if doc.status == "draft":
         raise LedgerError("Drafts are deleted, not voided")
     if doc.status == "void":
@@ -183,6 +185,12 @@ def void_document(db: Session, org: Organization, doc: Document, user_id: int, o
     return doc
 
 
+def _lock(db: Session, doc: Document) -> None:
+    """Re-read the document under a row lock (SELECT ... FOR UPDATE on PostgreSQL) so that
+    concurrent payments/voids on the same document are serialized and see fresh amounts."""
+    db.refresh(doc, with_for_update=True)
+
+
 def _refresh_status(doc: Document) -> None:
     if doc.amount_paid <= 0:
         doc.status = "open"
@@ -193,6 +201,7 @@ def _refresh_status(doc: Document) -> None:
 
 
 def record_payment(db: Session, org: Organization, doc: Document, data: dict, user_id: int) -> Payment:
+    _lock(db, doc)
     if doc.status not in ("open", "partial"):
         raise LedgerError(f"Cannot record a payment on a {doc.status} document")
     amount = to_minor(data["amount"])
@@ -257,6 +266,8 @@ def record_payment(db: Session, org: Organization, doc: Document, data: dict, us
 
 
 def void_payment(db: Session, org: Organization, payment: Payment, user_id: int) -> Payment:
+    _lock(db, payment.document)
+    db.refresh(payment)
     if payment.status == "void":
         raise LedgerError("Payment is already void")
     from ..models import JournalEntry

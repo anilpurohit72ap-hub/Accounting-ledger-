@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..models import Account, AuditLog, JournalEntry, JournalLine, Organization
@@ -27,13 +27,19 @@ PREFIX = {"invoice": "INV", "bill": "BILL", "journal": "JE", "payment": "PAY"}
 
 
 def next_number(db: Session, org: Organization, kind: str) -> str:
-    # Row lock on PostgreSQL so concurrent requests never get the same number.
-    locked = db.execute(
-        select(Organization).where(Organization.id == org.id).with_for_update()
-    ).scalar_one()
-    attr = f"seq_{kind}"
-    n = getattr(locked, attr)
-    setattr(locked, attr, n + 1)
+    """Allocate the next gap-free number for this org.
+
+    A single atomic UPDATE ... RETURNING increments the counter in the database and holds the
+    row lock until the transaction ends, so concurrent requests can never read the same value
+    (reading through the ORM would return a stale cached copy). If the transaction rolls back,
+    the increment rolls back too, which keeps the sequence gap-free as GST requires.
+    """
+    col = getattr(Organization, f"seq_{kind}")
+    n = db.execute(
+        update(Organization).where(Organization.id == org.id)
+        .values({col: col + 1}).returning(col)
+        .execution_options(synchronize_session=False)
+    ).scalar_one() - 1
     return f"{PREFIX[kind]}-{n:05d}"
 
 
