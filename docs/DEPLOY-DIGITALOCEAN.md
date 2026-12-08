@@ -26,6 +26,38 @@ charged GST at 18% on top; see DigitalOcean's "India Tax Information" page.
 
 ## Option 1: one server (Droplet), cheapest
 
+### Easiest way: let the server set itself up (about 2 minutes of clicks)
+
+1. **Create → Droplets** and choose:
+   - Region **Bangalore (BLR1)**.
+   - Image **Ubuntu 24.04 LTS**.
+   - Size **Basic → Regular → $6/month**.
+   - Tick **Enable backups**.
+   - Authentication: **Password**, with a strong one saved in your password manager, or an SSH
+     key.
+2. Open **Advanced options** → tick **Add initialization scripts (free)**. Paste the whole of
+   [`deploy/droplet-setup.sh`](../deploy/droplet-setup.sh) into the box. On GitHub, open the
+   file, click **Raw**, then select all and copy.
+3. Click **Create Droplet** and note its IP, for example `139.59.10.20`.
+4. Wait **5–10 minutes**, then open `https://139-59-10-20.sslip.io/api/health` (your IP, with
+   dashes). It should show `{"status":"ok"}`, and the app is at `https://139-59-10-20.sslip.io`.
+5. **Save the secrets.**
+   - Open the Droplet in DigitalOcean → **Access** → **Launch Droplet Console**. This is a
+     terminal in the browser, so no SSH program is needed.
+   - Run `cat /root/LEDGER.txt` and then `cat /root/ledger/deploy/.env`.
+   - Copy the `.env` lines into your password manager.
+6. Load the demo data (DEPLOY.md step 5).
+
+The script installs Docker and turns on the firewall. It creates random passwords on the server
+and starts the database, the app and HTTPS. It also schedules the daily backup. If the health
+page doesn't open after 15 minutes, check the progress log in the console with
+`tail -50 /var/log/ledger-setup.log`.
+
+The steps below do the same by hand. They are useful if you want to see each step, or for a
+server made some other way.
+
+### By hand
+
 The files for this are in the `deploy/` folder. This setup was tested end to end: start,
 demo data, backup, and restore of that backup.
 
