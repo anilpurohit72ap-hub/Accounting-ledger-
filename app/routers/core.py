@@ -1,6 +1,5 @@
 """Auth, organizations, members, accounts, tax rates, contacts, metadata."""
 import html
-import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -8,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from ..config import APP_URL
 from ..db import get_db
 from ..deps import OrgCtx, accountant, admin, get_current_user, viewer
 from ..models import Account, AuditLog, LoginFailure, PasswordReset, Contact, JournalEntry, JournalLine, Membership, Organization, TaxRate, User
@@ -97,7 +97,7 @@ def forgot_password(body: ForgotIn, db: Session = Depends(get_db)):
         db.add(PasswordReset(user_id=user.id, token_hash=sha256(token),
                              expires_at=datetime.now(timezone.utc) + timedelta(hours=1)))
         db.commit()
-        link = f"{os.getenv('APP_URL', 'http://localhost:8000')}/#/reset?token={token}"
+        link = f"{APP_URL}/#/reset?token={token}"
         send_email(user.email, "Reset your Ledger password",
                    f"<p>Hello {html.escape(user.name)},</p><p><a href='{link}'>Choose a new password</a>. "
                    "The link works once, for one hour. If you did not ask for this, ignore this email.</p>",

@@ -1,0 +1,33 @@
+# Render Blueprint: creates the web app and its PostgreSQL database together.
+# In Render: New + > Blueprint > pick this repository. See docs/DEPLOY.md.
+databases:
+  - name: ledger-db
+    plan: basic-256mb        # paid (about $6/month). "free" works for a short test but is deleted after 30 days
+    region: singapore        # closest Render region to India; use oregon or virginia for the US
+    postgresMajorVersion: "16"
+    databaseName: ledger
+    user: ledger
+    ipAllowList: []          # only Render services can connect
+
+services:
+  - type: web
+    name: ledger
+    runtime: docker
+    plan: starter            # paid (about $7/month), always on. "free" sleeps after 15 minutes idle
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: ledger-db, property: connectionString }
+      - key: SECRET_KEY
+        generateValue: true  # random, kept across deploys. Never change it: stored keys are encrypted with it
+      # Optional: email. Without these, emails are saved in the app instead of sent.
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false

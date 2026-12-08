@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import (
-    Account, BankRule, BankStatementLine, Contact, Document, JournalEntry, JournalLine, Organization, Payment,
+    Account, BankRule, BankStatementLine, Contact, Document, JournalEntry, JournalLine, Organization,
 )
 from ..money import from_minor, to_minor
 from . import documents as docs

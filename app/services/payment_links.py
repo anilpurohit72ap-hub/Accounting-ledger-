@@ -8,7 +8,6 @@ money held by the provider until it is paid out to the real bank).
 import hashlib
 import hmac
 import json
-import os
 import time
 from datetime import datetime, timezone
 
@@ -21,6 +20,7 @@ from ..money import from_minor
 from . import documents as docs
 from .crypto import decrypt, encrypt
 from .ledger import LedgerError, audit
+from ..config import APP_URL
 
 STRIPE_API = "https://api.stripe.com/v1"
 RAZORPAY_API = "https://api.razorpay.com/v1"
@@ -28,7 +28,7 @@ ZERO_DECIMAL = {"JPY", "KRW", "VND"}  # currencies Stripe expects in whole units
 
 
 def _app_url() -> str:
-    return os.getenv("APP_URL", "http://localhost:8000").rstrip("/")
+    return APP_URL
 
 
 def save_gateway(db: Session, org: Organization, provider: str, secret: str, webhook_secret: str,

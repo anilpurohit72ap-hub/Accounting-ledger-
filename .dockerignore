@@ -1,0 +1,12 @@
+.git
+.venv
+**/__pycache__
+*.pyc
+*.db
+.secret_key
+.env
+.pytest_cache
+tests
+docs
+*.zip
+*.bundle

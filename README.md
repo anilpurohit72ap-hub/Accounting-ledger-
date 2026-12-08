@@ -119,6 +119,11 @@ app/
 tests/
 ```
 
+## Putting it online
+
+Step-by-step for Render (one click with `render.yaml`), Railway or any Docker host, plus a demo-data
+script for testers: [docs/DEPLOY.md](docs/DEPLOY.md).
+
 ## Testing
 
 Test results so far, a scope document for security testers, an accuracy checklist for a
