@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 
 from .db import Base, engine
 from .routers import core, integrations, transactions
@@ -127,12 +127,34 @@ async def lifespan(app: FastAPI):
         task.cancel()
 
 
+# Scripts only from this site: the web app has no inline script, so injected markup cannot run code.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+       "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
+
 def create_app(create_tables: bool = True) -> FastAPI:
-    app = FastAPI(title="Ledger - Small Business Accounting", version="0.4.0", lifespan=lifespan,
+    app = FastAPI(title="Ledger - Small Business Accounting", version="0.4.1", lifespan=lifespan,
                   description="Double-entry accounting for small businesses in the US and India.")
 
     if create_tables:
         init_db()
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        h = response.headers
+        path = request.url.path
+        h.setdefault("X-Content-Type-Options", "nosniff")
+        h.setdefault("X-Frame-Options", "DENY")
+        h.setdefault("Referrer-Policy", "same-origin")
+        h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        if path not in ("/docs", "/redoc"):  # the API docs pages load their scripts from a CDN
+            h.setdefault("Content-Security-Policy", CSP)
+        if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+            h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        if path.startswith("/api/"):
+            h.setdefault("Cache-Control", "no-store")  # financial data must not sit in shared caches
+        return response
 
     @app.exception_handler(LedgerError)
     async def ledger_error(_: Request, exc: LedgerError):
@@ -145,6 +167,11 @@ def create_app(create_tables: bool = True) -> FastAPI:
     @app.exception_handler(IntegrityError)
     async def integrity_error(_: Request, exc: IntegrityError):
         return JSONResponse(status_code=409, content={"detail": "Conflicting change (duplicate or concurrent update); please retry"})
+
+    @app.exception_handler(DataError)
+    async def data_error(_: Request, exc: DataError):
+        # The database refused a value: a number too large, text too long, or a NUL character
+        return JSONResponse(status_code=400, content={"detail": "A value is too large, too long or contains invalid characters"})
 
     @app.exception_handler(OperationalError)
     async def operational_error(_: Request, exc: OperationalError):

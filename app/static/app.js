@@ -145,7 +145,7 @@ const isAdmin = () => ["owner", "admin"].includes(S.org?.role);
 function viewLogin(mode = "login", params = new URLSearchParams()) {
   const reg = mode === "register", forgot = mode === "forgot", reset = mode === "reset";
   const title = reg ? "Create your account" : forgot ? "Reset your password" : reset ? "Choose a new password" : "Sign in";
-  draws++; $app.innerHTML = `<div class="auth panel">
+  draws++; $app.innerHTML = `<div class="auth panel" role="main">
     <h1>${title}</h1>
     <form id="f">
       ${reg ? `<div class="field"><label>Name</label><input name="name" required></div>` : ""}
@@ -182,7 +182,7 @@ function viewLogin(mode = "login", params = new URLSearchParams()) {
 async function viewOrgs() {
   const orgs = await api("/orgs", { org: false });
   const countryOpts = Object.entries(S.meta.countries).map(([k, v]) => opt(k, v.name)).join("");
-  draws++; $app.innerHTML = `<div class="auth" style="max-width:640px">
+  draws++; $app.innerHTML = `<div class="auth" role="main" style="max-width:640px">
     <div class="panel"><h1>Your businesses</h1>
       ${orgs.length ? `<table>${orgs.map((o) => `<tr class="click" data-id="${o.id}"><td><b>${esc(o.name)}</b><br><span class="muted">${esc(S.meta.countries[o.country].name)} · ${esc(o.base_currency)}</span></td><td class="right"><span class="badge">${esc(o.role)}</span></td></tr>`).join("")}</table>`
         : `<p class="muted">No businesses yet. Create your first one below.</p>`}
@@ -239,11 +239,11 @@ async function viewDashboard() {
         .map(([l, v]) => `<div class="card"><div class="label">${l}</div><div class="value">${amt(v)}</div></div>`).join("")}
     </div>
     <p class="muted">Fiscal year started ${esc(d.fiscal_year_start)}.</p>
-    ${canWrite() ? `<div class="toolbar"><button class="primary" onclick="go('#/invoices/new')">New invoice</button><button onclick="go('#/quotes/new')">New quote</button><button onclick="go('#/bills/new')">New bill</button><button onclick="go('#/banking')">Import bank statement</button></div>` : ""}
+    ${canWrite() ? `<div class="toolbar"><button class="primary" data-go="#/invoices/new">New invoice</button><button data-go="#/quotes/new">New quote</button><button data-go="#/bills/new">New bill</button><button data-go="#/banking">Import bank statement</button></div>` : ""}
     <h2>Overdue invoices (${d.overdue_invoices})</h2>
     ${docTable(inv, "invoices")}
     ${low.length ? `<h2>Low stock</h2><div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">On hand</th><th class="num">Reorder at</th></tr></thead><tbody>
-      ${low.map((i) => `<tr class="click" onclick="go('#/items/${i.id}')"><td>${esc(i.name)}</td><td class="num neg">${esc(num(i.qty_on_hand))} ${esc(i.unit || "")}</td><td class="num">${esc(num(i.reorder_level))}</td></tr>`).join("")}</tbody></table></div>` : ""}`);
+      ${low.map((i) => `<tr class="click" data-go="#/items/${i.id}"><td>${esc(i.name)}</td><td class="num neg">${esc(num(i.qty_on_hand))} ${esc(i.unit || "")}</td><td class="num">${esc(num(i.reorder_level))}</td></tr>`).join("")}</tbody></table></div>` : ""}`);
 }
 
 // ---------- documents ----------
@@ -254,7 +254,7 @@ function docTable(rows, path) {
   if (!rows.length) return `<div class="panel empty">Nothing here yet.</div>`;
   const cfg = DOCS[path];
   return `<div class="table-wrap"><table><thead><tr><th>Number</th><th>${cap(cfg.party)}</th><th>Date</th><th>${cfg.type === "quote" ? "Valid until" : "Due"}</th><th>Status</th><th class="num">Total</th><th class="num">${cfg.type === "quote" ? "" : "Due"}</th></tr></thead><tbody>
-    ${rows.map((d) => `<tr class="click" onclick="go('#/${path}/${d.id}')"><td>${esc(d.number)}</td><td>${esc(d.contact.name)}</td><td>${esc(d.issue_date)}</td><td>${esc(d.due_date)}</td><td>${statusBadge(d)}</td><td class="num">${money(d.total, d.currency)}</td><td class="num">${cfg.type === "quote" ? "" : money(d.amount_due, d.currency)}</td></tr>`).join("")}
+    ${rows.map((d) => `<tr class="click" data-go="#/${path}/${d.id}"><td>${esc(d.number)}</td><td>${esc(d.contact.name)}</td><td>${esc(d.issue_date)}</td><td>${esc(d.due_date)}</td><td>${statusBadge(d)}</td><td class="num">${money(d.total, d.currency)}</td><td class="num">${cfg.type === "quote" ? "" : money(d.amount_due, d.currency)}</td></tr>`).join("")}
   </tbody></table></div>`;
 }
 
@@ -264,7 +264,7 @@ async function viewDocList(path, status) {
   const tabs = cfg.type === "quote" ? ["", "draft", "sent", "accepted", "declined", "converted"]
     : ["invoice", "bill"].includes(cfg.type) ? ["", "draft", "open", "partial", "overdue", "paid", "void"] : ["", "draft", "open", "paid", "void"];
   shell(path, `<div class="toolbar"><h1 class="grow" style="margin:0">${cfg.many}</h1>
-      ${canWrite() ? `<button class="primary" onclick="go('#/${path}/new')">New ${cfg.one}</button>` : ""}</div>
+      ${canWrite() ? `<button class="primary" data-go="#/${path}/new">New ${cfg.one}</button>` : ""}</div>
     <div class="tabs">${tabs.map((t) => `<a href="#/${path}${t ? `?status=${t}` : ""}" class="${(status || "") === t ? "active" : ""}">${t || "all"}</a>`).join("")}</div>
     ${cfg.orig ? `<p class="muted">${cfg.type === "credit_note" ? "Credit notes reduce what a customer owes (returns, discounts, corrections). Link one to an invoice to apply it automatically." : "Debit notes reduce what you owe a vendor (returns, overcharges). Link one to a bill to apply it automatically."}</p>` : ""}
     ${docTable(rows, path)}`);
@@ -437,9 +437,9 @@ async function viewDoc(path, id) {
   const open = ["open", "partial"].includes(d.status);
   const A = [];
   if (canWrite()) {
-    if (d.status === "draft") A.push(`<button onclick="go('#/${path}/${d.id}/edit')">Edit</button>`, cfg.type !== "quote" ? `<button class="primary" id="post">Approve</button>` : "", `<button class="danger" id="del">Delete draft</button>`);
+    if (d.status === "draft") A.push(`<button data-go="#/${path}/${d.id}/edit">Edit</button>`, cfg.type !== "quote" ? `<button class="primary" id="post">Approve</button>` : "", `<button class="danger" id="del">Delete draft</button>`);
     if (cfg.type === "quote") {
-      if (d.status === "sent") A.push(`<button onclick="go('#/${path}/${d.id}/edit')">Edit</button>`);
+      if (d.status === "sent") A.push(`<button data-go="#/${path}/${d.id}/edit">Edit</button>`);
       if (["draft", "sent", "accepted"].includes(d.status)) A.push(`<button class="primary" id="convert">Convert to invoice</button>`);
       if (["draft", "sent"].includes(d.status)) A.push(`<button id="accept">Mark accepted</button>`, `<button id="decline">Mark declined</button>`);
     }
@@ -453,7 +453,7 @@ async function viewDoc(path, id) {
   }
   if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void") A.push(`<button id="einv">e-Invoice JSON</button>`);
   if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void" && isGoods(d)) A.push(`<button id="ewb">E-way bill JSON</button>`);
-  A.push(`<button onclick="window.print()">Print / PDF</button>`);
+  A.push(`<button data-act="print">Print / PDF</button>`);
   const docName = { invoice: IN && o.tax_id ? "Tax Invoice" : "Invoice", bill: "Bill", quote: IN ? "Quotation" : "Quote", credit_note: "Credit Note", debit_note: "Debit Note" }[cfg.type];
   const title = d.status === "draft" && cfg.type !== "quote" ? `Draft ${cfg.one}` : `${docName} ${esc(d.number)}`;
   const addr = (x) => [x.address, [x.city, stateName(x.country, x.state_code), x.postal_code].filter(Boolean).join(", ")].filter(Boolean).join("\n");
@@ -616,10 +616,10 @@ function paymentDialog(path, d) {
 // ---------- products & services ----------
 async function viewItems() {
   const items = await loadItems(true);
-  shell("items", `<div class="toolbar"><h1 class="grow" style="margin:0">Products & services</h1>${canWrite() ? `<button class="primary" onclick="go('#/items/new')">New item</button>` : ""}</div>
+  shell("items", `<div class="toolbar"><h1 class="grow" style="margin:0">Products & services</h1>${canWrite() ? `<button class="primary" data-go="#/items/new">New item</button>` : ""}</div>
     <p class="muted">Save what you sell or buy once, then pick it on invoices and bills. Stock items track quantity and value (weighted-average cost).</p>
     ${items.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>SKU</th><th>Type</th><th class="num">Sale price</th><th class="num">Cost</th><th class="num">On hand</th><th class="num">Stock value</th></tr></thead><tbody>
-    ${items.map((i) => `<tr class="click" onclick="go('#/items/${i.id}')"><td>${esc(i.name)} ${i.is_active ? "" : `<span class="badge void">inactive</span>`}</td><td>${esc(i.sku || "")}</td><td><span class="badge">${esc(i.kind.replace("_", "-"))}</span></td>
+    ${items.map((i) => `<tr class="click" data-go="#/items/${i.id}"><td>${esc(i.name)} ${i.is_active ? "" : `<span class="badge void">inactive</span>`}</td><td>${esc(i.sku || "")}</td><td><span class="badge">${esc(i.kind.replace("_", "-"))}</span></td>
       <td class="num">${i.sale_price !== null ? money(i.sale_price) : ""}</td><td class="num">${i.purchase_price !== null ? money(i.purchase_price) : ""}</td>
       <td class="num ${i.kind === "inventory" && i.reorder_level !== null && num(i.qty_on_hand) <= num(i.reorder_level) ? "neg" : ""}">${i.kind === "inventory" ? `${esc(num(i.qty_on_hand))} ${esc(i.unit || "")}` : ""}</td><td class="num">${i.kind === "inventory" ? money(i.stock_value) : ""}</td></tr>`).join("")}
     </tbody></table></div>` : `<div class="panel empty">No items yet.</div>`}`);
@@ -680,10 +680,10 @@ async function viewItemForm(id) {
 async function viewRecurring() {
   const rows = await api("/recurring");
   shell("recurring", `<div class="toolbar"><h1 class="grow" style="margin:0">Recurring invoices</h1>
-      ${canWrite() ? `<button id="runNow">Create due invoices now</button><button class="primary" onclick="go('#/recurring/new')">New schedule</button>` : ""}</div>
+      ${canWrite() ? `<button id="runNow">Create due invoices now</button><button class="primary" data-go="#/recurring/new">New schedule</button>` : ""}</div>
     <p class="muted">Invoices are created automatically on schedule. They can be approved and emailed automatically too.</p>
     ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Customer</th><th>Every</th><th>Next</th><th>Created</th><th>Status</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr class="click" onclick="go('#/recurring/${r.id}')"><td>${esc(r.name)}</td><td>${esc(r.contact.name)}</td><td>${r.interval > 1 ? r.interval + " " : ""}${esc(r.frequency)}${r.interval > 1 ? "s" : ""}</td><td>${r.active ? esc(r.next_date) : "-"}</td><td>${r.occurrences}</td>
+    ${rows.map((r) => `<tr class="click" data-go="#/recurring/${r.id}"><td>${esc(r.name)}</td><td>${esc(r.contact.name)}</td><td>${r.interval > 1 ? r.interval + " " : ""}${esc(r.frequency)}${r.interval > 1 ? "s" : ""}</td><td>${r.active ? esc(r.next_date) : "-"}</td><td>${r.occurrences}</td>
       <td>${r.active ? `<span class="badge open">active</span>` : `<span class="badge void">stopped</span>`} ${r.last_error ? `<span class="badge overdue" title="${esc(r.last_error)}">error</span>` : ""}</td></tr>`).join("")}
     </tbody></table></div>` : `<div class="panel empty">No schedules yet.</div>`}`);
   const b = document.getElementById("runNow");
@@ -703,7 +703,7 @@ async function viewRecurringForm(id) {
     <form id="f"><div class="panel"><div class="grid">
       <div><label>Schedule name</label><input name="name" value="${esc(r?.name || "")}" required placeholder="Monthly retainer"></div>
       <div><label>Customer</label><select name="contact_id">${contacts.map((c) => opt(c.id, c.name, r?.contact.id)).join("")}</select></div>
-      <div><label>Repeat every</label><div style="display:flex;gap:.5rem"><input name="interval" type="number" min="1" max="36" value="${esc(r?.interval || 1)}" style="width:70px"><select name="frequency">${["week", "month", "quarter", "year"].map((f) => opt(f, f + "(s)", r?.frequency || "month")).join("")}</select></div></div>
+      <div><label>Repeat every</label><div style="display:flex;gap:.5rem"><input name="interval" aria-label="Repeat every (number)" type="number" min="1" max="36" value="${esc(r?.interval || 1)}" style="width:70px"><select name="frequency" aria-label="Repeat period">${["week", "month", "quarter", "year"].map((f) => opt(f, f + "(s)", r?.frequency || "month")).join("")}</select></div></div>
       <div><label>First invoice date</label><input type="date" name="start_date" value="${esc(r?.start_date || today())}" required></div>
       <div><label>End date (optional)</label><input type="date" name="end_date" value="${esc(r?.end_date || "")}"></div>
       <div><label>Payment terms (days)</label><input name="due_days" type="number" min="0" max="365" value="${esc(r?.due_days ?? 30)}"></div>
@@ -743,7 +743,7 @@ async function viewBanking(params) {
   const postable = S.accounts.filter((a) => a.is_active && !["receivable", "payable", "bank", "inventory"].includes(a.subtype) && !["ar", "ap", "inventory"].includes(a.system_key));
   const createable = [...postable, ...bankList.filter((a) => a.id !== acctId)]; // another bank account = a transfer
   shell("banking", `<div class="toolbar"><h1 class="grow" style="margin:0">Banking</h1>
-      <select id="acct" style="max-width:260px">${bankList.map((a) => opt(a.id, `${a.code} ${a.name} · ${money(a.balance)}`, acctId)).join("")}</select>
+      <select id="acct" aria-label="Bank account" style="max-width:260px">${bankList.map((a) => opt(a.id, `${a.code} ${a.name} · ${money(a.balance)}`, acctId)).join("")}</select>
       ${canWrite() ? `<button class="primary" id="imp">Import statement</button><button id="auto">Auto-match</button>` : ""}
       <a class="button" href="#/reports/bankrec?account=${acctId}">Reconcile</a></div>
     <div class="tabs">${[["unmatched", "To review"], ["matched", "Matched"], ["excluded", "Excluded"], ["", "All"]].map(([k, l]) => `<a href="#/banking?${qs({ account: acctId, status: k })}" class="${status === k ? "active" : ""}">${l}</a>`).join("")}</div>
@@ -806,9 +806,9 @@ async function viewBanking(params) {
 // ---------- contacts ----------
 async function viewContacts() {
   const rows = await api("/contacts");
-  shell("contacts", `<div class="toolbar"><h1 class="grow" style="margin:0">Customers & vendors</h1>${canWrite() ? `<button class="primary" onclick="go('#/contacts/new')">New contact</button>` : ""}</div>
+  shell("contacts", `<div class="toolbar"><h1 class="grow" style="margin:0">Customers & vendors</h1>${canWrite() ? `<button class="primary" data-go="#/contacts/new">New contact</button>` : ""}</div>
     ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Location</th><th>Tax ID</th><th>Currency</th><th>Email</th></tr></thead><tbody>
-    ${rows.map((c) => `<tr class="click" onclick="go('#/contacts/${c.id}')"><td>${esc(c.name)}</td><td><span class="badge">${esc(c.kind)}</span></td><td>${esc(stateName(c.country, c.state_code))}${c.state_code ? ", " : ""}${esc(c.country)}</td><td>${esc(c.tax_id || "")}</td><td>${esc(c.currency)}</td><td>${esc(c.email || "")}</td></tr>`).join("")}
+    ${rows.map((c) => `<tr class="click" data-go="#/contacts/${c.id}"><td>${esc(c.name)}</td><td><span class="badge">${esc(c.kind)}</span></td><td>${esc(stateName(c.country, c.state_code))}${c.state_code ? ", " : ""}${esc(c.country)}</td><td>${esc(c.tax_id || "")}</td><td>${esc(c.currency)}</td><td>${esc(c.email || "")}</td></tr>`).join("")}
     </tbody></table></div>` : `<div class="panel empty">No contacts yet.</div>`}`);
 }
 
@@ -860,8 +860,8 @@ async function viewAccounts() {
       <div style="align-self:end"><button class="primary">Add account</button></div></form>` : ""}
     <div class="table-wrap"><table><thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="num">Balance</th><th></th></tr></thead><tbody>
     ${groups.map((g) => `<tr class="sub"><td colspan="5" style="text-transform:capitalize">${g}</td></tr>` +
-      S.accounts.filter((a) => a.type === g).map((a) => `<tr class="click" onclick="go('#/reports/ledger?account=${a.id}')"><td>${esc(a.code)}</td><td>${esc(a.name)} ${a.system_key ? `<span class="muted" title="Used automatically by the system">●</span>` : ""} ${a.is_active ? "" : `<span class="badge void">inactive</span>`}</td><td>${esc(a.subtype || "")}</td><td class="num">${amt(a.balance)}</td>
-        <td class="right">${canWrite() && !a.system_key ? `<button class="link" data-toggle="${a.id}" data-active="${a.is_active}" onclick="event.stopPropagation()">${a.is_active ? "Deactivate" : "Activate"}</button>` : ""}</td></tr>`).join("")).join("")}
+      S.accounts.filter((a) => a.type === g).map((a) => `<tr class="click" data-go="#/reports/ledger?account=${a.id}"><td>${esc(a.code)}</td><td>${esc(a.name)} ${a.system_key ? `<span class="muted" title="Used automatically by the system">●</span>` : ""} ${a.is_active ? "" : `<span class="badge void">inactive</span>`}</td><td>${esc(a.subtype || "")}</td><td class="num">${amt(a.balance)}</td>
+        <td class="right">${canWrite() && !a.system_key ? `<button class="link" data-toggle="${a.id}" data-active="${a.is_active}">${a.is_active ? "Deactivate" : "Activate"}</button>` : ""}</td></tr>`).join("")).join("")}
     </tbody></table></div>`);
   const f = document.getElementById("f");
   if (f) f.onsubmit = run(async (e) => { e.preventDefault(); await api("/accounts", { method: "POST", body: formData(e.target) }); toast("Account added"); viewAccounts(); });
@@ -874,9 +874,9 @@ async function viewAccounts() {
 // ---------- journals ----------
 async function viewJournals() {
   const rows = await api("/journals?limit=200");
-  shell("journals", `<div class="toolbar"><h1 class="grow" style="margin:0">Journal entries</h1>${canWrite() ? `<button class="primary" onclick="go('#/journals/new')">New journal entry</button>` : ""}</div>
+  shell("journals", `<div class="toolbar"><h1 class="grow" style="margin:0">Journal entries</h1>${canWrite() ? `<button class="primary" data-go="#/journals/new">New journal entry</button>` : ""}</div>
     ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Number</th><th>Date</th><th>Memo</th><th>Source</th><th class="num">Amount</th></tr></thead><tbody>
-    ${rows.map((j) => `<tr class="click" onclick="go('#/journals/${j.id}')"><td>${esc(j.number)}</td><td>${esc(j.date)}</td><td>${esc(j.memo || "")} ${j.reversed_by_id ? `<span class="badge void">reversed</span>` : ""}</td><td><span class="badge">${esc(j.source_type)}</span></td><td class="num">${money(j.lines.reduce((s, l) => s + num(l.debit), 0))}</td></tr>`).join("")}
+    ${rows.map((j) => `<tr class="click" data-go="#/journals/${j.id}"><td>${esc(j.number)}</td><td>${esc(j.date)}</td><td>${esc(j.memo || "")} ${j.reversed_by_id ? `<span class="badge void">reversed</span>` : ""}</td><td><span class="badge">${esc(j.source_type)}</span></td><td class="num">${money(j.lines.reduce((s, l) => s + num(l.debit), 0))}</td></tr>`).join("")}
     </tbody></table></div>` : `<div class="panel empty">No entries yet. Approving invoices, bills and payments creates entries automatically.</div>`}`);
 }
 
@@ -935,7 +935,7 @@ function reportTabs() {
     ["stock", "Stock"], ["bankrec", "Bank Reconciliation"], ["ledger", "General Ledger"]];
 }
 function rowsTable(rows, total, totalLabel) {
-  return `${rows.map((r) => `<tr${r.account_id ? ` class="click" onclick="go('#/reports/ledger?account=${r.account_id}')"` : ""}><td>${esc(r.code)} ${esc(r.name)}</td><td class="num">${amt(r.amount)}</td></tr>`).join("")}
+  return `${rows.map((r) => `<tr${r.account_id ? ` class="click" data-go="#/reports/ledger?account=${r.account_id}"` : ""}><td>${esc(r.code)} ${esc(r.name)}</td><td class="num">${amt(r.amount)}</td></tr>`).join("")}
     <tr class="sub"><td>${totalLabel}</td><td class="num">${amt(total)}</td></tr>`;
 }
 function lastMonth() { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return d.toISOString().slice(0, 7); }
@@ -977,7 +977,7 @@ async function viewReports(tab, params) {
     const r = await api(`/reports/trial-balance?${qs({ as_of: end })}`);
     filters = asOf;
     body = `<table><thead><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr class="click" onclick="go('#/reports/ledger?account=${x.account_id}')"><td>${esc(x.code)} ${esc(x.name)}</td><td class="num">${num(x.debit) ? money(x.debit) : ""}</td><td class="num">${num(x.credit) ? money(x.credit) : ""}</td></tr>`).join("")}
+      ${r.rows.map((x) => `<tr class="click" data-go="#/reports/ledger?account=${x.account_id}"><td>${esc(x.code)} ${esc(x.name)}</td><td class="num">${num(x.debit) ? money(x.debit) : ""}</td><td class="num">${num(x.credit) ? money(x.credit) : ""}</td></tr>`).join("")}
       <tr class="total"><td>Total ${r.balanced ? "✓" : "✗"}</td><td class="num">${money(r.total_debit)}</td><td class="num">${money(r.total_credit)}</td></tr></tbody></table>`;
   } else if (tab === "ar" || tab === "ap") {
     const r = await api(`/reports/aging?${qs({ type: tab === "ar" ? "invoice" : "bill", as_of: end })}`);
@@ -1040,7 +1040,7 @@ async function viewReports(tab, params) {
     const r = await api(`/reports/tcs?${qs({ start: s, end })}`);
     filters = range(s);
     const tbl = (rows, who) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>Document</th><th>Date</th><th>${who}</th><th>PAN</th><th>Section</th><th class="num">Amount</th><th class="num">TCS</th></tr></thead><tbody>
-      ${rows.map((x) => `<tr class="click" onclick="go('#/${x.doc_type === "bill" ? "bills" : "invoices"}/${x.document_id}')"><td>${esc(x.number)}</td><td>${esc(x.date)}</td><td>${esc(x.party)}</td><td>${x.pan ? esc(x.pan) : `<span class="neg">missing</span>`}</td><td>${esc(x.section || "")} ${x.rate ? `@ ${esc(num(x.rate))}%` : ""}</td><td class="num">${money(x.amount)}</td><td class="num">${money(x.tcs)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">None in this period.</p>`;
+      ${rows.map((x) => `<tr class="click" data-go="#/${x.doc_type === "bill" ? "bills" : "invoices"}/${x.document_id}"><td>${esc(x.number)}</td><td>${esc(x.date)}</td><td>${esc(x.party)}</td><td>${x.pan ? esc(x.pan) : `<span class="neg">missing</span>`}</td><td>${esc(x.section || "")} ${x.rate ? `@ ${esc(num(x.rate))}%` : ""}</td><td class="num">${money(x.amount)}</td><td class="num">${money(x.tcs)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">None in this period.</p>`;
     body = `<h2 style="margin-top:0">TCS collected on sales: ${money(r.total_collected)}</h2>
       ${Object.keys(r.by_section).length ? `<p>${Object.entries(r.by_section).map(([k, v]) => `${esc(k)}: <b>${money(v)}</b>`).join(" · ")}</p>` : ""}
       ${tbl(r.collected, "Buyer")}
@@ -1061,7 +1061,7 @@ async function viewReports(tab, params) {
     const r = await api(`/reports/stock?${qs({ as_of: end })}`);
     filters = asOf;
     body = `<table><thead><tr><th>Item</th><th>SKU</th><th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Value</th></tr></thead><tbody>
-      ${r.rows.map((x) => `<tr class="click" onclick="go('#/items/${x.item_id}')"><td>${esc(x.name)} ${x.reorder ? `<span class="badge overdue">reorder</span>` : ""}</td><td>${esc(x.sku || "")}</td><td class="num">${esc(num(x.qty))} ${esc(x.unit || "")}</td><td class="num">${money(x.avg_cost)}</td><td class="num">${money(x.value)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No stock items</td></tr>`}
+      ${r.rows.map((x) => `<tr class="click" data-go="#/items/${x.item_id}"><td>${esc(x.name)} ${x.reorder ? `<span class="badge overdue">reorder</span>` : ""}</td><td>${esc(x.sku || "")}</td><td class="num">${esc(num(x.qty))} ${esc(x.unit || "")}</td><td class="num">${money(x.avg_cost)}</td><td class="num">${money(x.value)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No stock items</td></tr>`}
       <tr class="total"><td colspan="4">Total stock value</td><td class="num">${money(r.total_value)}</td></tr></tbody></table>`;
   } else if (tab === "bankrec") {
     const acctId = params.get("account") || banks()[0]?.id;
@@ -1076,7 +1076,7 @@ async function viewReports(tab, params) {
       <tr><td>Plus: statement lines not yet reviewed (${r.unmatched_statement_lines})</td><td class="num">${amt(r.unmatched_statement_total)}</td></tr>
       ${sb !== null ? `<tr><td>Statement balance entered</td><td class="num">${amt(r.statement_balance)}</td></tr>
       <tr class="total"><td>Difference ${r.reconciled ? "✓ reconciled" : ""}</td><td class="num">${amt(r.difference)}</td></tr>` : ""}</table>
-      ${r.uncleared.length ? `<h2>Not yet on the statement</h2><table>${r.uncleared.map((x) => `<tr class="click" onclick="go('#/journals/${x.entry_id}')"><td>${esc(x.date)}</td><td>${esc(x.number)}</td><td>${esc(x.memo || "")}</td><td class="num">${amt(x.amount)}</td></tr>`).join("")}</table>` : ""}
+      ${r.uncleared.length ? `<h2>Not yet on the statement</h2><table>${r.uncleared.map((x) => `<tr class="click" data-go="#/journals/${x.entry_id}"><td>${esc(x.date)}</td><td>${esc(x.number)}</td><td>${esc(x.memo || "")}</td><td class="num">${amt(x.amount)}</td></tr>`).join("")}</table>` : ""}
       ${r.unmatched_statement_lines ? `<p><a href="#/banking?account=${acctId}">Review ${r.unmatched_statement_lines} statement line(s)</a></p>` : ""}`;
   } else if (tab === "ledger") {
     const acctId = params.get("account") || S.accounts.find((a) => a.system_key === "bank")?.id;
@@ -1084,13 +1084,13 @@ async function viewReports(tab, params) {
     filters = `<div><label>Account</label><select name="account">${S.accounts.map((a) => opt(a.id, `${a.code} ${a.name}`, acctId)).join("")}</select></div>` + range();
     body = `<p class="muted">${esc(r.account.code)} ${esc(r.account.name)} · ${esc(r.start)} to ${esc(r.end)}</p><div class="table-wrap"><table><thead><tr><th>Date</th><th>Entry</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr></thead><tbody>
       <tr class="sub"><td colspan="5">Opening balance</td><td class="num">${amt(r.opening_balance)}</td></tr>
-      ${r.rows.map((x) => `<tr class="click" onclick="go('#/journals/${x.entry_id}')"><td>${esc(x.date)}</td><td>${esc(x.number)}</td><td>${esc(x.memo || "")}</td><td class="num">${num(x.debit) ? money(x.debit) : ""}</td><td class="num">${num(x.credit) ? money(x.credit) : ""}</td><td class="num">${amt(x.balance)}</td></tr>`).join("")}
+      ${r.rows.map((x) => `<tr class="click" data-go="#/journals/${x.entry_id}"><td>${esc(x.date)}</td><td>${esc(x.number)}</td><td>${esc(x.memo || "")}</td><td class="num">${num(x.debit) ? money(x.debit) : ""}</td><td class="num">${num(x.credit) ? money(x.credit) : ""}</td><td class="num">${amt(x.balance)}</td></tr>`).join("")}
       <tr class="total"><td colspan="5">Closing balance</td><td class="num">${amt(r.closing_balance)}</td></tr></tbody></table></div>`;
   }
   const tabs = reportTabs();
   shell("reports", `<h1>Reports</h1><div class="tabs no-print">${tabs.map(([k, l]) => `<a href="#/reports/${k}" class="${k === tab ? "active" : ""}">${l}</a>`).join("")}</div>
     <h2 class="print-only">${esc(S.org.name)}: ${esc(tabs.find(([k]) => k === tab)?.[1] || "")}</h2>
-    <form id="rf" class="toolbar no-print" style="align-items:end;flex-wrap:wrap">${filters}<button>Run</button><button type="button" onclick="window.print()">Print / PDF</button></form>
+    <form id="rf" class="toolbar no-print" style="align-items:end;flex-wrap:wrap">${filters}<button>Run</button><button type="button" data-act="print">Print / PDF</button></form>
     <div class="panel">${body}</div>`);
   document.getElementById("rf").onsubmit = (e) => { e.preventDefault(); go(`#/reports/${tab}?${qs(formData(e.target))}`); };
 }
@@ -1167,7 +1167,7 @@ async function viewSettings() {
       e.preventDefault();
       const res = await api("/auth/2fa/enable", { method: "POST", body: formData(e.target), org: false });
       document.getElementById("tfaBox").innerHTML = `<div class="panel" style="margin-top:1rem"><p><b>Two-step sign-in is on.</b> Save these recovery codes somewhere safe. Each one works once if you lose your phone.</p>
-        <pre>${res.recovery_codes.map(esc).join("\n")}</pre><button onclick="viewSettings()">I saved them</button></div>`;
+        <pre>${res.recovery_codes.map(esc).join("\n")}</pre><button data-act="settings">I saved them</button></div>`;
     });
   });
   on("tfaOff", async () => dialog(`<form><h2 style="margin-top:0">Turn off two-step sign-in</h2><div class="field"><label>Your password</label><input type="password" name="password" required></div>
@@ -1217,6 +1217,46 @@ async function viewSettings() {
 }
 
 // ---------- router ----------
+// Clicks on rows and buttons marked data-go / data-act (no inline handlers, so the page can run
+// under a Content-Security-Policy that forbids inline script).
+document.addEventListener("click", (e) => {
+  const act = e.target.closest("[data-act]");
+  if (act) { e.preventDefault(); if (act.dataset.act === "print") window.print(); else if (act.dataset.act === "settings") viewSettings(); return; }
+  const row = e.target.closest("[data-go]");
+  if (!row) return;
+  const inner = e.target.closest("a, button, input, select, textarea, label");
+  if (inner && row.contains(inner) && inner !== row) return;  // a control inside the row does its own thing
+  go(row.dataset.go);
+});
+
+// Forms are written as <label>Name</label><input>. Link each such label to its field (for/id) so
+// screen readers announce the field's name and clicking the label focuses it.
+let labelSeq = 0;
+function linkLabels(root) {
+  root.querySelectorAll?.("label:not([for])").forEach((l) => {
+    if (l.querySelector("input, select, textarea")) return;  // already wraps its field
+    const f = l.nextElementSibling;
+    if (!f || !f.matches("input, select, textarea")) return;
+    if (!f.id) f.id = `f${++labelSeq}`;
+    l.htmlFor = f.id;
+  });
+}
+// Fields with no label of their own (table cells in line editors, lists) are named after their
+// column heading, else their placeholder or field name. Empty header cells get hidden text.
+function nameFields(root) {
+  root.querySelectorAll?.("input:not([type=hidden]), select, textarea").forEach((f) => {
+    if (f.labels?.length || f.hasAttribute("aria-label") || f.hasAttribute("aria-labelledby")) return;
+    const td = f.closest("td");
+    const th = td && td.closest("table")?.tHead?.rows[0]?.cells[td.cellIndex];
+    const name = th?.textContent.trim() || f.placeholder || f.title ||
+      (f.name || "").replace(/_id$/, "").replace(/_/g, " ");
+    if (name) f.setAttribute("aria-label", name);
+  });
+  root.querySelectorAll?.("th:empty").forEach((th) => (th.innerHTML = `<span class="sr-only">Actions</span>`));
+}
+new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.nodeType === 1 && (linkLabels(n.parentNode || n), nameFields(n.parentNode || n)))))
+  .observe(document.body, { childList: true, subtree: true });
+
 let draws = 0;
 let renderSeq = 0, renderDone = 0, drawsAtDone = 0;
 async function render() {

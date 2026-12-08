@@ -119,6 +119,11 @@ app/
 tests/
 ```
 
+## Testing
+
+Test results so far, a scope document for security testers, an accuracy checklist for a
+chartered accountant or CPA, and an ease-of-use test script are in [docs/TESTING.md](docs/TESTING.md).
+
 ## What is not included, and why
 
 These are common in commercial products but need outside contracts, licences or paid data feeds,
