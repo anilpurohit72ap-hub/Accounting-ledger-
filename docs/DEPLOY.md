@@ -72,6 +72,13 @@ are applied by the app itself when it starts.
 
 ---
 
+## DigitalOcean (data in India, Bangalore)
+
+See [DEPLOY-DIGITALOCEAN.md](DEPLOY-DIGITALOCEAN.md): one server for about $7 a month, or App Platform with a
+managed database for about $20.
+
+---
+
 ## Option B: Railway
 
 1. Go to railway.com and sign in with GitHub. Click **New Project** → **Deploy from GitHub repo**

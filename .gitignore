@@ -7,3 +7,5 @@ __pycache__/
 .secret_key
 *.zip
 *.bundle
+deploy/.env
+deploy/backups/
