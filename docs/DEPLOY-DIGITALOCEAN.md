@@ -163,6 +163,27 @@ Database changes are applied automatically when the app starts. Take a backup fi
 
 ---
 
+### Using your own domain
+
+1. Buy a domain from a registrar such as GoDaddy, Hostinger, BigRock or Namecheap.
+2. In the registrar's **DNS** settings, add an **A record**:
+   - Name / Host: `@`
+   - Value / Points to: your Droplet's IP
+   - TTL: the lowest offered
+
+   If you also want `www`, add a second A record with Name `www` and the same IP.
+3. Wait 10–30 minutes. Then, in the Droplet console:
+
+```bash
+cd /root/ledger && git pull && bash deploy/set-domain.sh yourdomain.in
+```
+
+The script checks that the domain already points to this server before switching, and keeps
+the old settings as `deploy/.env.before-yourdomain.in`. HTTPS for the new domain is set up by
+itself within a minute or two, and the old `sslip.io` address stops working.
+
+---
+
 ## Option 2: App Platform + Managed Database (DigitalOcean runs it)
 
 **1. Create the database first.** Go to **Create → Databases** and choose:
