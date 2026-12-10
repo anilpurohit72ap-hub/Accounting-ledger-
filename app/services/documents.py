@@ -10,6 +10,7 @@ Posting builds signed base-currency amounts per account (positive = debit), so o
 serves all four posted types and every entry balances by construction.
 """
 import re
+import secrets
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -256,6 +257,32 @@ def clean_transport(t: dict | None) -> dict | None:
     if out["ewb_no"] and not re.fullmatch(r"\d{12}", out["ewb_no"]):
         raise LedgerError("An e-way bill number has 12 digits")
     return out
+
+
+# ------------------------------------------------------------------ customer view-only link
+SHAREABLE = ("invoice", "quote", "credit_note")
+
+
+def share_document(db: Session, org: Organization, doc: Document, user_id: int | None) -> str:
+    """Give the document an unguessable link the customer can open without signing in."""
+    if doc.doc_type not in SHAREABLE:
+        raise LedgerError("Only invoices, quotes and credit notes can be shared")
+    if doc.status == "void":
+        raise LedgerError("A void document cannot be shared")
+    if doc.status == "draft" and doc.doc_type != "quote":
+        raise LedgerError("Approve the document before sharing it")
+    if not doc.share_token:
+        doc.share_token = secrets.token_urlsafe(24)
+        audit(db, org.id, user_id, "share", doc.doc_type, doc.id, {"number": doc.number})
+    if doc.doc_type == "quote" and doc.status == "draft":
+        doc.status = "sent"
+    return doc.share_token
+
+
+def unshare_document(db: Session, org: Organization, doc: Document, user_id: int | None) -> None:
+    if doc.share_token:
+        doc.share_token = None
+        audit(db, org.id, user_id, "unshare", doc.doc_type, doc.id, {"number": doc.number})
 
 
 # ------------------------------------------------------------------ create / edit

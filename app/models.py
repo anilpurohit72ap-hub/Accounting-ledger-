@@ -202,6 +202,8 @@ class Document(Base):
     tcs_amount: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     # India: transport details for the e-way bill, and the e-way bill number once generated
     transport: Mapped[dict | None] = mapped_column(JSON)
+    # Unguessable token for the customer's view-only link (/i/<token>), e.g. shared on WhatsApp. None = not shared
+    share_token: Mapped[str | None] = mapped_column(String(48), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     contact: Mapped[Contact] = relationship()
 

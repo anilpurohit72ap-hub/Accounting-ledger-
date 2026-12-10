@@ -35,7 +35,7 @@ tr.click:hover { background: #f1f5f9; cursor: pointer; }
 .table-wrap { border: 1px solid var(--line); border-radius: var(--radius); overflow: auto; }
 .table-wrap table { border: 0; }
 button, .btn { font: inherit; border: 1px solid var(--line); background: #fff; color: var(--ink); padding: .45rem .9rem; border-radius: 6px; cursor: pointer; }
-button.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+button.primary, a.button.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
 button.danger { color: var(--bad); border-color: #f1c4bf; }
 button:disabled { opacity: .5; cursor: default; }
 button.link { border: 0; background: none; color: var(--brand); padding: 0 .25rem; }
@@ -93,6 +93,10 @@ dialog { max-width: min(680px, 95vw); }
   .doc-head { gap: 1rem; }
   dialog { min-width: 0; width: 95vw; }
 }
+button.wa { background: #1c7c43; border-color: #1c7c43; color: #fff; }
+main.public { margin: 0 auto; max-width: 900px; padding: 1rem; }
+.lang-switch { background: none; color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: .3rem .6rem; cursor: pointer; }
+
 @media print {
   nav.side, .toolbar, .no-print, #toast { display: none !important; }
   .layout { display: block; }

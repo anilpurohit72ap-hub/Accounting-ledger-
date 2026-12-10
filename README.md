@@ -20,6 +20,8 @@ desktops. One login can manage several businesses, and each business keeps its o
 | **US** | Sales tax per jurisdiction, 1099-NEC vendor report (card and PayPal payments excluded), EIN validation |
 | **Multi-currency** | Invoice or bill in USD/EUR/GBP/…; realized FX gain/loss posted on payment and on credit application |
 | **Get paid** | Email invoices and quotes (SMTP), online payment links through **your own** Stripe or Razorpay account, with signed webhooks that record the payment automatically |
+| **WhatsApp sharing** | One tap sends an invoice, quote or credit note on WhatsApp with a private view-only link (`/i/<token>`); the customer opens it without an account, prints or saves a PDF and can pay online. Links can be turned off any time; search engines are told not to index them |
+| **Hindi** | Switch the screens between English and हिंदी (sign-in page, menu and every main screen). Printed invoices stay in English for customers and tax officers |
 | **Reports** | Dashboard, Profit & Loss, Balance Sheet, Cash Flow (indirect), Trial Balance, General Ledger, AR/AP aging, tax summary and GST registers, stock, bank reconciliation |
 | **Security** | Roles (owner/admin/accountant/viewer), bcrypt passwords, sign-in rate limit, two-step sign-in (authenticator app + recovery codes), password reset by email, sign out everywhere, encrypted gateway keys, audit log |
 | **Platform** | PostgreSQL (or SQLite for development), Alembic migrations run on start-up, installable web app (PWA), works on phones |

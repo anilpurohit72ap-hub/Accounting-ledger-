@@ -396,6 +396,7 @@ class DocOut(BaseModel):
     tcs_rate: Decimal | None = None
     tcs_amount: Money = Decimal(0)
     transport: dict | None = None
+    share_token: str | None = None
     total_base: Money
     amount_paid: Money
     amount_credited: Money = Decimal(0)
@@ -420,7 +421,7 @@ def doc_out(d, today: date, payments=(), original_number: str | None = None) -> 
         subtotal=from_minor(d.subtotal), tax_total=from_minor(d.tax_total), round_off=from_minor(d.round_off),
         total=from_minor(d.total), tds_section=d.tds_section, tds_rate=d.tds_rate, tds_amount=from_minor(d.tds_amount),
         reverse_charge=bool(d.reverse_charge), tcs_section=d.tcs_section, tcs_rate=d.tcs_rate,
-        tcs_amount=from_minor(d.tcs_amount or 0), transport=d.transport,
+        tcs_amount=from_minor(d.tcs_amount or 0), transport=d.transport, share_token=d.share_token,
         total_base=from_minor(d.total_base), amount_paid=from_minor(d.amount_paid),
         amount_credited=from_minor(d.amount_credited),
         amount_due=from_minor(d.outstanding if d.status not in ("void", "converted", "declined") else 0),

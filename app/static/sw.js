@@ -1,7 +1,7 @@
 // Caches the app shell so Ledger opens fast and installs as an app. Financial data is never
 // cached: API calls always go to the network so numbers are never stale.
-const CACHE = "ledger-shell-v1";
-const SHELL = ["/", "/static/app.js", "/static/styles.css", "/static/icons/icon.svg", "/static/icons/icon-192.png", "/manifest.webmanifest"];
+const CACHE = "ledger-shell-v2";
+const SHELL = ["/", "/static/i18n.js", "/static/app.js", "/static/styles.css", "/static/icons/icon.svg", "/static/icons/icon-192.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 
 from .db import Base, engine
-from .routers import core, integrations, transactions
+from .routers import core, integrations, public, transactions
 from .services.ledger import LedgerError
 
 STATIC = Path(__file__).parent / "static"
@@ -60,6 +60,7 @@ def _adopt_legacy_schema(conn) -> None:
                 apply(sub)
         elif isinstance(o, aops.AddColumnOp):
             col = o.column.copy()
+            col.index = col.unique = None  # its index arrives as its own CreateIndexOp
             col.server_default = sa.schema.DefaultClause(_server_default(col)) if _server_default(col) is not None else None
             if col.server_default is None:
                 col.nullable = True  # cannot fill existing rows; the app always sets it on new rows
@@ -133,7 +134,7 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 
 
 def create_app(create_tables: bool = True) -> FastAPI:
-    app = FastAPI(title="Ledger - Small Business Accounting", version="0.4.1", lifespan=lifespan,
+    app = FastAPI(title="Ledger - Small Business Accounting", version="0.5.0", lifespan=lifespan,
                   description="Double-entry accounting for small businesses in the US and India.")
 
     if create_tables:
@@ -180,6 +181,7 @@ def create_app(create_tables: bool = True) -> FastAPI:
     app.include_router(core.router)
     app.include_router(transactions.router)
     app.include_router(integrations.router)
+    app.include_router(public.router)
 
     @app.get("/api/health")
     def health():
@@ -190,6 +192,10 @@ def create_app(create_tables: bool = True) -> FastAPI:
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/i/{token}", include_in_schema=False)
+    def shared_page(token: str):  # the customer's view-only link; the web app draws it
+        return FileResponse(STATIC / "index.html", headers={"X-Robots-Tag": "noindex, nofollow"})
 
     @app.get("/sw.js", include_in_schema=False)
     def service_worker():  # served from the root so it can control the whole app

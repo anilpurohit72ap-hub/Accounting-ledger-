@@ -1,6 +1,5 @@
 """Concurrency tests. They need a real multi-connection database, so they run only when
 TEST_DATABASE_URL points at PostgreSQL."""
-import os
 import threading
 from datetime import date
 from decimal import Decimal

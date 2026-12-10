@@ -130,6 +130,7 @@ function shell(active, html) {
       <div class="org">${esc(o.name)}<small>${esc(S.meta.countries[o.country].name)} · ${esc(o.base_currency)} · ${esc(o.role)}</small></div>
       ${NAV.map(([k, l]) => (k.startsWith("#") ? `<div class="navhead">${k.slice(1)}</div>` : `<a href="#/${k}" class="${active === k ? "active" : ""}">${l}</a>`)).join("")}
       <div class="spacer"></div>
+      <div style="padding:.25rem 1rem">${langToggle()}</div>
       <a href="#/orgs">Switch business</a>
       <a id="logout">Sign out</a>
     </nav>
@@ -146,6 +147,7 @@ function viewLogin(mode = "login", params = new URLSearchParams()) {
   const reg = mode === "register", forgot = mode === "forgot", reset = mode === "reset";
   const title = reg ? "Create your account" : forgot ? "Reset your password" : reset ? "Choose a new password" : "Sign in";
   draws++; $app.innerHTML = `<div class="auth panel" role="main">
+    <div style="text-align:right">${langToggle()}</div>
     <h1>${title}</h1>
     <form id="f">
       ${reg ? `<div class="field"><label>Name</label><input name="name" required></div>` : ""}
@@ -247,6 +249,76 @@ async function viewDashboard() {
 }
 
 // ---------- documents ----------
+
+// ---------- WhatsApp sharing ----------
+const shareable = (cfg, d) => ["invoice", "quote", "credit_note"].includes(cfg.type) && d.status !== "void" && (d.status !== "draft" || cfg.type === "quote");
+// Phone number in the international form wa.me needs (digits only, with country code).
+function waPhone(phone, country) {
+  let p = String(phone || "").replace(/[^\d+]/g, "");
+  if (!p) return "";
+  if (p.startsWith("+")) return p.slice(1);
+  if (p.startsWith("00")) return p.slice(2);
+  if (country === "IN") {
+    if (p.length === 11 && p.startsWith("0")) p = p.slice(1);
+    if (p.length === 10) return "91" + p;
+  }
+  if (country === "US" && p.length === 10) return "1" + p;
+  return p;
+}
+function waMessage(cfg, d, url) {
+  const hi = (localStorage.getItem("lang") || "en") === "hi";
+  const name = d.contact.name, biz = S.org.name, total = money(d.total, d.currency), due = money(d.amount_due, d.currency);
+  if (hi) {
+    const what = { invoice: "इनवॉइस", quote: "कोटेशन", credit_note: "क्रेडिट नोट" }[cfg.type];
+    return `नमस्ते ${name},\n${biz} की ओर से ${what} ${d.number}\nराशि: ${total}` +
+      (cfg.type === "invoice" && num(d.amount_due) ? `\nबाकी: ${due}, ${d.due_date} तक` : "") +
+      `\n\nदेखें या PDF डाउनलोड करें:\n${url}\n\nधन्यवाद 🙏`;
+  }
+  return `Hello ${name},\nHere is ${cfg.one} ${d.number} from ${biz}.\nAmount: ${total}` +
+    (cfg.type === "invoice" && num(d.amount_due) ? `\nDue: ${due} by ${d.due_date}` : "") +
+    `\n\nView or download it here:\n${url}\n\nThank you!`;
+}
+async function shareOnWhatsApp(path, d, reload) {
+  const cfg = DOCS[path];
+  // Open the window inside the click, or phone browsers block it as a pop-up.
+  const win = window.open("", "_blank");
+  try {
+    const r = await api(`/${path}/${d.id}/share`, { method: "POST" });
+    const url = `${location.origin}${r.path}`;
+    const phone = waPhone(d.contact.phone, d.contact.country || S.org.country);
+    const wa = `https://wa.me/${phone}?text=${encodeURIComponent(waMessage(cfg, d, url))}`;
+    if (win) { win.opener = null; win.location.href = wa; } else location.href = wa;
+    if (!phone) toast("No phone number saved for this customer: choose the chat in WhatsApp");
+    reload();
+  } catch (e) {
+    win?.close();
+    toast(e.message, true);
+  }
+}
+
+// ---------- the customer's view-only copy (/i/<token>) ----------
+async function viewPublicDoc(token) {
+  draws++;
+  const show = (html) => ($app.innerHTML = `<main class="public" role="main">${html}</main>`);
+  show(`<p class="muted">Loading…</p>`);
+  try {
+    const [meta, res] = await Promise.all([fetch("/api/meta").then((r) => r.json()), fetch(`/api/public/documents/${encodeURIComponent(token)}`)]);
+    S.meta = meta;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || "This link is not valid");
+    const d = { ...body.document, contact: body.contact, payments: [] };
+    const cfg = DOCS[pathOf(d.doc_type)];
+    document.title = `${d.number} · ${body.org.name}`;
+    show(`<div class="toolbar no-print"><span class="grow"><b>${esc(body.org.name)}</b></span>
+        ${body.pay_url ? `<a class="button primary" href="${esc(body.pay_url)}" target="_blank" rel="noopener">Pay online</a>` : ""}
+        <button class="primary" data-act="print">Download PDF / Print</button>${langToggle()}</div>
+      ${docPanel(d, cfg, body.org, true)}
+      <p class="muted no-print" style="text-align:center">Shared by ${esc(body.org.name)}. Made with Ledger.</p>`);
+  } catch (e) {
+    show(`<div class="panel empty"><h1>Link not available</h1><p>${esc(e.message)}</p><p class="muted">Ask the business to send it again.</p></div>`);
+  }
+}
+
 function statusBadge(d) {
   return `<span class="badge ${esc(d.status)}">${esc(d.status)}</span>${d.overdue ? ` <span class="badge overdue">overdue</span>` : ""}`;
 }
@@ -427,40 +499,17 @@ async function viewDocForm(path, id, params = new URLSearchParams()) {
 }
 
 const TAX_NAMES = { output_cgst: "CGST", output_sgst: "SGST", output_igst: "IGST", input_cgst: "CGST", input_sgst: "SGST", input_igst: "IGST", sales_tax_payable: "Sales tax", capitalize: "Sales tax" };
-async function viewDoc(path, id) {
-  const cfg = DOCS[path];
-  const d = await api(`/${path}/${id}`);
-  const o = S.org, c = d.contact, IN = o.country === "IN";
-  const cur = d.currency, incoming = !cfg.sale; // the document comes from the contact (bills, debit notes)
+// The printable document itself. pub = the customer's view-only copy (no links into the app).
+function docPanel(d, cfg, o, pub = false) {
+  const c = d.contact, IN = o.country === "IN", cur = d.currency, incoming = !cfg.sale;
   const taxLines = {};
   d.lines.forEach((l) => Object.entries(l.tax_detail).forEach(([k, v]) => { const n = TAX_NAMES[k] || k; taxLines[n] = (taxLines[n] || 0) + num(v); }));
-  const open = ["open", "partial"].includes(d.status);
-  const A = [];
-  if (canWrite()) {
-    if (d.status === "draft") A.push(`<button data-go="#/${path}/${d.id}/edit">Edit</button>`, cfg.type !== "quote" ? `<button class="primary" id="post">Approve</button>` : "", `<button class="danger" id="del">Delete draft</button>`);
-    if (cfg.type === "quote") {
-      if (d.status === "sent") A.push(`<button data-go="#/${path}/${d.id}/edit">Edit</button>`);
-      if (["draft", "sent", "accepted"].includes(d.status)) A.push(`<button class="primary" id="convert">Convert to invoice</button>`);
-      if (["draft", "sent"].includes(d.status)) A.push(`<button id="accept">Mark accepted</button>`, `<button id="decline">Mark declined</button>`);
-    }
-    if (open && ["invoice", "bill"].includes(cfg.type)) A.push(`<button class="primary" id="pay">Record ${cfg.type === "bill" ? "payment" : "receipt"}</button>`);
-    if (open && cfg.orig) A.push(`<button class="primary" id="apply">Apply to ${cfg.orig === "invoices" ? "invoice" : "bill"}</button>`, `<button id="pay">Record ${cfg.type === "credit_note" ? "refund" : "refund received"}</button>`);
-    if (cfg.type === "invoice" && open) A.push(`<button id="paylink">Online payment link</button>`, `<button id="newcn">Credit note</button>`);
-    if (cfg.type === "bill" && open) A.push(`<button id="newdn">Debit note</button>`);
-    if (IN && cfg.type === "invoice" && d.status !== "void") A.push(`<button id="transport">Transport / e-way bill</button>`);
-    if (cfg.sale && d.status !== "draft" && d.status !== "void") A.push(`<button id="email">Email${d.emailed_at ? " again" : ""}</button>`);
-    if (["open", "partial", "paid"].includes(d.status)) A.push(`<button class="danger" id="void">Void</button>`);
-  }
-  if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void") A.push(`<button id="einv">e-Invoice JSON</button>`);
-  if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void" && isGoods(d)) A.push(`<button id="ewb">E-way bill JSON</button>`);
-  A.push(`<button data-act="print">Print / PDF</button>`);
   const docName = { invoice: IN && o.tax_id ? "Tax Invoice" : "Invoice", bill: "Bill", quote: IN ? "Quotation" : "Quote", credit_note: "Credit Note", debit_note: "Debit Note" }[cfg.type];
   const title = d.status === "draft" && cfg.type !== "quote" ? `Draft ${cfg.one}` : `${docName} ${esc(d.number)}`;
   const addr = (x) => [x.address, [x.city, stateName(x.country, x.state_code), x.postal_code].filter(Boolean).join(", ")].filter(Boolean).join("\n");
   const from = incoming ? c : o, to = incoming ? o : c;
   const taxIdLabel = (x) => (x.country === "IN" ? "GSTIN: " : x.country === "US" ? "EIN: " : "Tax ID: ");
-  shell(path, `<div class="toolbar no-print"><a href="#/${path}">← ${cfg.many}</a><span class="grow"></span>${A.join("")}</div>
-    <div class="panel doc">
+  return `<div class="panel doc">
       <div class="doc-head">
         <div><h1 style="margin-bottom:.25rem">${title}</h1>${statusBadge(d)}
           <div class="who" style="margin-top:.75rem"><b>${esc(from.name)}</b>
@@ -474,7 +523,7 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
           <tr><td class="muted">Date</td><td>${esc(d.issue_date)}</td></tr>
           <tr><td class="muted">${cfg.type === "quote" ? "Valid until" : "Due"}</td><td>${esc(d.due_date)}</td></tr>
           ${d.reference ? `<tr><td class="muted">Reference</td><td>${esc(d.reference)}</td></tr>` : ""}
-          ${d.original_number ? `<tr><td class="muted">Against</td><td><a href="#/${cfg.orig}/${d.original_id}">${esc(d.original_number)}</a></td></tr>` : ""}
+          ${d.original_number ? `<tr><td class="muted">Against</td><td>${pub ? esc(d.original_number) : `<a href="#/${cfg.orig}/${d.original_id}">${esc(d.original_number)}</a>`}</td></tr>` : ""}
           ${IN && ["invoice", "bill", "credit_note", "debit_note", "quote"].includes(cfg.type) ? `<tr><td class="muted">Reverse charge</td><td>${d.reverse_charge ? "<b>Yes</b>" : "No"}</td></tr>` : ""}
           ${d.transport?.vehicle_no ? `<tr><td class="muted">Vehicle</td><td>${esc(d.transport.vehicle_no)}</td></tr>` : ""}
           ${d.transport?.ewb_no ? `<tr><td class="muted">E-way bill</td><td>${esc(d.transport.ewb_no)}</td></tr>` : ""}
@@ -499,15 +548,48 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
       <p class="muted" style="text-align:right;margin:.25rem 0 0"><i>${esc(amountInWords(d.total, cur))}</i></p>
       ${d.reverse_charge ? `<p style="margin-top:.75rem"><b>Tax is payable on reverse charge basis.</b> ${cfg.sale ? "The recipient pays the GST shown to the government; it is not included in the total." : "We pay the GST shown to the government and claim it as input tax credit."}</p>` : ""}
       ${d.notes ? `<p class="who" style="margin-top:1rem">${esc(d.notes)}</p>` : ""}
-      ${d.converted_to_id ? `<p class="no-print">Converted to <a href="#/invoices/${d.converted_to_id}">invoice</a>.</p>` : ""}
+      ${pub ? "" : `${d.converted_to_id ? `<p class="no-print">Converted to <a href="#/invoices/${d.converted_to_id}">invoice</a>.</p>` : ""}
       ${d.recurring_id ? `<p class="muted no-print">Created from a <a href="#/recurring">recurring schedule</a>.</p>` : ""}
-      ${d.emailed_at ? `<p class="muted no-print">Emailed ${esc(new Date(d.emailed_at).toLocaleString())}</p>` : ""}
-    </div>
+      ${d.emailed_at ? `<p class="muted no-print">Emailed ${esc(new Date(d.emailed_at).toLocaleString())}</p>` : ""}`}
+    </div>`;
+}
+async function viewDoc(path, id) {
+  const cfg = DOCS[path];
+  const d = await api(`/${path}/${id}`);
+  const o = S.org, c = d.contact, IN = o.country === "IN";
+  const cur = d.currency;
+  const open = ["open", "partial"].includes(d.status);
+  const A = [];
+  if (canWrite()) {
+    if (d.status === "draft") A.push(`<button data-go="#/${path}/${d.id}/edit">Edit</button>`, cfg.type !== "quote" ? `<button class="primary" id="post">Approve</button>` : "", `<button class="danger" id="del">Delete draft</button>`);
+    if (cfg.type === "quote") {
+      if (d.status === "sent") A.push(`<button data-go="#/${path}/${d.id}/edit">Edit</button>`);
+      if (["draft", "sent", "accepted"].includes(d.status)) A.push(`<button class="primary" id="convert">Convert to invoice</button>`);
+      if (["draft", "sent"].includes(d.status)) A.push(`<button id="accept">Mark accepted</button>`, `<button id="decline">Mark declined</button>`);
+    }
+    if (open && ["invoice", "bill"].includes(cfg.type)) A.push(`<button class="primary" id="pay">Record ${cfg.type === "bill" ? "payment" : "receipt"}</button>`);
+    if (open && cfg.orig) A.push(`<button class="primary" id="apply">Apply to ${cfg.orig === "invoices" ? "invoice" : "bill"}</button>`, `<button id="pay">Record ${cfg.type === "credit_note" ? "refund" : "refund received"}</button>`);
+    if (cfg.type === "invoice" && open) A.push(`<button id="paylink">Online payment link</button>`, `<button id="newcn">Credit note</button>`);
+    if (cfg.type === "bill" && open) A.push(`<button id="newdn">Debit note</button>`);
+    if (IN && cfg.type === "invoice" && d.status !== "void") A.push(`<button id="transport">Transport / e-way bill</button>`);
+    if (shareable(cfg, d)) A.push(`<button class="wa" id="wa">WhatsApp</button>`);
+    if (cfg.sale && d.status !== "draft" && d.status !== "void") A.push(`<button id="email">Email${d.emailed_at ? " again" : ""}</button>`);
+    if (["open", "partial", "paid"].includes(d.status)) A.push(`<button class="danger" id="void">Void</button>`);
+  }
+  if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void") A.push(`<button id="einv">e-Invoice JSON</button>`);
+  if (IN && cfg.type === "invoice" && d.status !== "draft" && d.status !== "void" && isGoods(d)) A.push(`<button id="ewb">E-way bill JSON</button>`);
+  A.push(`<button data-act="print">Print / PDF</button>`);
+  shell(path, `<div class="toolbar no-print"><a href="#/${path}">← ${cfg.many}</a><span class="grow"></span>${A.join("")}</div>
+    ${docPanel(d, cfg, o)}
     ${d.payments.length ? `<div class="panel no-print"><h2 style="margin-top:0">Payments</h2><div class="table-wrap"><table><thead><tr><th>Number</th><th>Date</th><th>Method</th><th>Status</th><th class="num">Amount</th><th></th></tr></thead><tbody>
       ${d.payments.map((p) => `<tr><td>${esc(p.number)}</td><td>${esc(p.date)}</td><td>${esc(p.method || "")} ${esc(p.reference || "")}</td><td><span class="badge ${p.status === "void" ? "void" : "paid"}">${esc(p.status)}</span></td><td class="num">${money(p.amount, cur)}</td>
         <td class="right">${canWrite() && p.status !== "void" ? `<button class="link" data-voidpay="${p.id}">Void</button>` : ""}</td></tr>`).join("")}
       </tbody></table></div></div>` : ""}
     ${IN && cfg.type === "invoice" && ewbNeeded(d) && !d.transport?.ewb_no ? `<div class="panel no-print warn">This invoice moves goods worth more than ₹50,000, so an e-way bill is needed before dispatch. ${d.transport?.distance_km != null && (d.transport.vehicle_no || d.transport.transporter_id) ? `Download the <b>E-way bill JSON</b>, upload it on the e-way bill portal, then add the number under <b>Transport / e-way bill</b>.` : `Add the transport details under <b>Transport / e-way bill</b>.`}</div>` : ""}
+    ${canWrite() && d.share_token ? `<div class="panel no-print"><h2 style="margin-top:0">Customer link</h2>
+      <p class="muted">Anyone with this link can view and print this ${esc(cfg.one)}. They cannot see anything else in your books.</p>
+      <p><a href="/i/${esc(d.share_token)}" target="_blank" rel="noopener" id="shareUrl">${esc(location.origin)}/i/${esc(d.share_token)}</a></p>
+      <div class="toolbar"><button id="copyShare">Copy link</button><button class="danger" id="unshare">Stop sharing</button></div></div>` : ""}
     <div id="links"></div>
     ${d.journal_entry_id ? `<p class="muted no-print">Journal entry: <a href="#/journals/${d.journal_entry_id}">view posting</a></p>` : ""}`);
 
@@ -525,6 +607,13 @@ ${esc(to.tax_id ? taxIdLabel(to) + to.tax_id : "")}</div>
   on("einv", async () => download(`einvoice-${d.number}.json`, await api(`/invoices/${d.id}/einvoice`)));
   on("ewb", async () => download(`ewaybill-${d.number}.json`, await api(`/invoices/${d.id}/ewaybill`)));
   on("transport", async () => transportDialog(d, reload));
+  const waBtn = document.getElementById("wa");
+  if (waBtn) waBtn.onclick = () => shareOnWhatsApp(path, d, reload);
+  on("copyShare", async () => { await navigator.clipboard.writeText(document.getElementById("shareUrl").textContent); toast("Link copied"); });
+  on("unshare", async () => {
+    if (!confirm("Stop sharing? The old link will stop working.")) return;
+    await api(`/${path}/${d.id}/share`, { method: "DELETE" }); toast("Link turned off"); reload();
+  });
   on("email", async () => dialog(`<form><h2 style="margin-top:0">Email ${esc(d.number)}</h2>
       <div class="field"><label>To</label><input name="to" type="email" value="${esc(c.email || "")}" required></div>
       <div class="field"><label>Subject (optional)</label><input name="subject"></div>
@@ -1252,6 +1341,10 @@ function nameFields(root) {
       (f.name || "").replace(/_id$/, "").replace(/_/g, " ");
     if (name) f.setAttribute("aria-label", name);
   });
+  // Wide tables scroll sideways on phones: let keyboard users focus them to scroll.
+  root.querySelectorAll?.(".table-wrap:not([tabindex])").forEach((w) => {
+    w.tabIndex = 0; w.setAttribute("role", "region"); w.setAttribute("aria-label", "Table");
+  });
   root.querySelectorAll?.("th:empty").forEach((th) => (th.innerHTML = `<span class="sr-only">Actions</span>`));
 }
 new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.nodeType === 1 && (linkLabels(n.parentNode || n), nameFields(n.parentNode || n)))))
@@ -1272,6 +1365,7 @@ async function route() {
   const [path, query] = (location.hash.slice(1) || "/").split("?");
   const params = new URLSearchParams(query || "");
   const parts = path.split("/").filter(Boolean);
+  if (location.pathname.startsWith("/i/")) return viewPublicDoc(location.pathname.slice(3));
   try {
     if (!S.meta) S.meta = await api("/meta", { org: false });
     if (["register", "forgot", "reset"].includes(parts[0]) && !(parts[0] === "register" && S.token)) return viewLogin(parts[0], params);

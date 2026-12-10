@@ -153,6 +153,20 @@ def _doc_routes(doc_type: str, path: str):
         ctx.db.commit()
         return {"sent_to": to, "delivered": smtp_configured()}
 
+    if doc_type in docs.SHAREABLE:
+        @router.post(f"/{path}/{{did}}/share", name=f"share_{path}")
+        def share_doc(did: int, ctx: OrgCtx = Depends(accountant)):
+            """Create (or return) the customer's view-only link, e.g. to send on WhatsApp."""
+            token = docs.share_document(ctx.db, ctx.org, _get(ctx, did), ctx.user.id)
+            ctx.db.commit()
+            return {"token": token, "path": f"/i/{token}"}
+
+        @router.delete(f"/{path}/{{did}}/share", status_code=204, name=f"unshare_{path}")
+        def unshare_doc(did: int, ctx: OrgCtx = Depends(accountant)):
+            """Stop sharing: the old link stops working at once."""
+            docs.unshare_document(ctx.db, ctx.org, _get(ctx, did), ctx.user.id)
+            ctx.db.commit()
+
     if doc_type == "quote":
         @router.post(f"/{path}/{{did}}/status", response_model=DocOut, name="quote_status")
         def quote_status(did: int, body: QuoteStatusIn, ctx: OrgCtx = Depends(accountant)):
