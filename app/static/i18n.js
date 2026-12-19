@@ -145,6 +145,33 @@ const HI = {
   "Link not available": "लिंक उपलब्ध नहीं", "Ask the business to send it again.": "दुकानदार से फिर से भेजने को कहें।",
   "This link is not valid or has been turned off": "यह लिंक सही नहीं है या बंद कर दिया गया है", "EIN (optional)": "EIN (ज़रूरी नहीं)", "GSTIN (optional)": "GSTIN (ज़रूरी नहीं)",
   "We set up a chart of accounts and tax rates for your country automatically. US businesses use a January fiscal year; Indian businesses use April to March.": "हम आपके देश के लिए खाते और टैक्स रेट अपने आप बना देते हैं। भारत में वित्त वर्ष अप्रैल से मार्च होता है।",
+
+  // vouchers and stock
+  "Vouchers": "वाउचर", "Payment voucher": "पेमेंट वाउचर (भुगतान)", "Receipt voucher": "रसीद वाउचर (प्राप्ति)",
+  "Contra voucher": "कॉन्ट्रा वाउचर (नकद ↔ बैंक)", "+ Payment voucher": "+ पेमेंट वाउचर", "+ Receipt voucher": "+ रसीद वाउचर",
+  "+ Contra voucher": "+ कॉन्ट्रा वाउचर", "New payment voucher": "नया पेमेंट वाउचर", "New receipt voucher": "नया रसीद वाउचर",
+  "New contra voucher": "नया कॉन्ट्रा वाउचर", "Paid from": "किस खाते से दिया", "Paid to (optional)": "किसको दिया (ज़रूरी नहीं)",
+  "Paid to": "किसको दिया", "Paid for": "किस चीज़ का भुगतान", "Received into": "किस खाते में आया",
+  "Received from (optional)": "किससे मिला (ज़रूरी नहीं)", "Received from": "किससे मिला", "Received for": "किस चीज़ का पैसा",
+  "Mode": "माध्यम", "UPI": "UPI", "Cheque": "चेक", "Cheque / UTR / reference": "चेक / UTR / रेफ़रेंस", "Narration": "विवरण (नैरेशन)",
+  "Narration:": "विवरण:", "Save voucher": "वाउचर सेव करें", "Particulars": "विवरण", "Type": "प्रकार", "Cash / bank": "नकद / बैंक",
+  "Party / particulars": "पार्टी / विवरण", "Prepared by": "बनाने वाला", "Receiver's signature": "लेने वाले के हस्ताक्षर",
+  "Paid by": "देने वाला", "Checked by": "जाँचने वाला", "Authorised signatory": "अधिकृत हस्ताक्षर", "open voucher": "वाउचर खोलें",
+  "Expenses": "खर्च", "Liabilities": "देनदारी", "Capital": "पूँजी", "e.g. December rent": "जैसे दिसंबर का किराया",
+  "Money paid or received without a bill or invoice: rent, electricity, wages, advances, cash deposited in the bank. For a supplier's bill use": "बिना बिल या इनवॉइस के दिया या मिला पैसा: किराया, बिजली, मज़दूरी, एडवांस, बैंक में नकद जमा। सप्लायर के बिल के लिए देखें",
+  "; for a sale use": "; बिक्री के लिए देखें",
+  "Advance to a supplier: choose": "सप्लायर को एडवांस: चुनें", "Advance from a customer: choose": "ग्राहक से एडवांस: चुनें",
+  "(or Accounts Payable) and pick the supplier above. Paying a supplier's bill? Open the bill and use": "और ऊपर सप्लायर चुनें। सप्लायर का बिल चुका रहे हैं? बिल खोलें और यह दबाएँ:",
+  "(or Accounts Receivable) and pick the customer above. Money for an invoice? Open the invoice and use": "और ऊपर ग्राहक चुनें। इनवॉइस का पैसा है? इनवॉइस खोलें और यह दबाएँ:",
+  "instead.": "",
+  "Cash deposited in the bank: From = Cash, To = Bank. Cash withdrawn: From = Bank, To = Cash.": "बैंक में नकद जमा: कहाँ से = नकद, कहाँ = बैंक। बैंक से नकद निकाला: कहाँ से = बैंक, कहाँ = नकद।",
+  "Stock": "स्टॉक", "New stock item": "नया स्टॉक सामान", "Stock items": "स्टॉक वाले सामान", "Avg cost": "औसत लागत",
+  "Total stock value": "कुल स्टॉक मूल्य", "reorder": "फिर मँगाएँ", "No stock items yet.": "अभी कोई स्टॉक वाला सामान नहीं।",
+  "Tap an item to see its movements or use": "सामान पर टैप करें, उसका आना-जाना देखें या दबाएँ",
+  ". Stock goes up with bills and down with invoices when you pick the item on the line.": "। बिल और इनवॉइस में सामान चुनने पर स्टॉक अपने आप बढ़ता-घटता है।",
+  "Stock goes up with bills and down with invoices when you pick the item on the line.": "बिल और इनवॉइस में सामान चुनने पर स्टॉक अपने आप बढ़ता-घटता है।",
+  "Add an item with type": "सामान जोड़ें, प्रकार चुनें", ", then enter its opening stock with": ", फिर शुरुआती स्टॉक डालें:",
+  ". Pick the item on invoices and bills and the stock updates itself.": "। इनवॉइस और बिल में सामान चुनें, स्टॉक अपने आप ठीक रहेगा।",
 };
 
 // Text built from parts, e.g. "← Invoices" or "INV-0001 approved".

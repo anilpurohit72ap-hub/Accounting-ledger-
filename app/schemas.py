@@ -602,3 +602,59 @@ class GatewayIn(BaseModel):
     webhook_secret: str = Field(min_length=8, max_length=300)
     key_id: str | None = None           # Razorpay only
     deposit_account_id: int | None = None
+
+
+# ---- vouchers (payment / receipt / contra) ----
+class VoucherLineIn(BaseModel):
+    account_id: int
+    amount: Money = Field(gt=0, max_digits=15, decimal_places=2)
+    description: str | None = Field(None, max_length=500)
+
+
+class VoucherIn(BaseModel):
+    kind: Literal["payment", "receipt", "contra"]
+    date: date
+    cash_account_id: int
+    contact_id: int | None = None
+    method: str | None = Field(None, max_length=30)
+    reference: str | None = Field(None, max_length=100)
+    narration: str | None = Field(None, max_length=2000)
+    lines: list[VoucherLineIn] = Field(min_length=1, max_length=50)
+
+
+class VoucherLineOut(BaseModel):
+    account_id: int
+    account_code: str
+    account_name: str
+    amount: Money
+    description: str | None
+
+
+class VoucherOut(BaseModel):
+    id: int
+    kind: str
+    number: str
+    date: date
+    contact_id: int | None
+    contact_name: str | None
+    cash_account_id: int
+    cash_account_name: str
+    amount: Money
+    method: str | None
+    reference: str | None
+    narration: str | None
+    status: str
+    journal_entry_id: int | None
+    created_at: datetime
+    lines: list[VoucherLineOut]
+
+
+def voucher_out(v) -> VoucherOut:
+    return VoucherOut(
+        id=v.id, kind=v.kind, number=v.number, date=v.date, contact_id=v.contact_id,
+        contact_name=v.contact.name if v.contact else None, cash_account_id=v.cash_account_id,
+        cash_account_name=v.cash_account.name, amount=from_minor(v.amount), method=v.method,
+        reference=v.reference, narration=v.narration, status=v.status, journal_entry_id=v.journal_entry_id,
+        created_at=v.created_at,
+        lines=[VoucherLineOut(account_id=ln.account_id, account_code=ln.account.code, account_name=ln.account.name,
+                              amount=from_minor(ln.amount), description=ln.description) for ln in v.lines])

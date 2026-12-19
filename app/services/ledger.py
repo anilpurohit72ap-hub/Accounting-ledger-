@@ -26,7 +26,8 @@ class Line:
 MAX_MINOR = 10**15  # per line; keeps every sum far inside a 64-bit BIGINT
 
 PREFIX = {"invoice": "INV", "bill": "BILL", "journal": "JE", "payment": "PAY",
-          "credit_note": "CN", "debit_note": "DN", "quote": "QT"}
+          "credit_note": "CN", "debit_note": "DN", "quote": "QT",
+          "pv": "PV", "rv": "RV", "cv": "CV"}
 
 
 def next_number(db: Session, org: Organization, kind: str) -> str:

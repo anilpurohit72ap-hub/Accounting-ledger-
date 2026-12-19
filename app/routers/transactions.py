@@ -1,15 +1,17 @@
 """Journal entries, invoices, bills, payments and reports."""
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from ..deps import OrgCtx, accountant, admin, viewer
-from ..models import Account, BankRule, BankStatementLine, Contact, Document, InventoryMovement, Item, JournalEntry, JournalLine, Payment, RecurringInvoice, TaxRate
+from ..models import Account, BankRule, BankStatementLine, Contact, Document, InventoryMovement, Item, JournalEntry, JournalLine, Payment, RecurringInvoice, TaxRate, Voucher
 from ..money import from_minor, to_minor
 from ..schemas import (
+    VoucherIn, VoucherOut, voucher_out,
     TransportIn,
     BankCreateIn, BankImportIn, BankLineOut, BankMatchIn, BankPayIn, BankRuleIn, BankRuleOut,
     CreditApplyIn, DocIn, DocOut, DocUpdate, EmailIn, ItemIn, ItemOut, JournalIn, JournalOut, PaymentIn, PaymentOut,
@@ -17,6 +19,7 @@ from ..schemas import (
 )
 from ..services import documents as docs
 from ..services import banking, compliance, inventory, recurring, reports
+from ..services import vouchers as vch
 from ..services.email import send_document_email, smtp_configured
 from ..services.ledger import Line, LedgerError, audit, post_entry, reverse_entry
 
@@ -76,6 +79,40 @@ def reverse_journal(jid: int, on_date: date | None = None, ctx: OrgCtx = Depends
     ctx.db.commit()
     ctx.db.refresh(rev)
     return journal_out(rev)
+
+
+# ---------------- vouchers: payment, receipt, contra ----------------
+def _voucher(ctx: OrgCtx, vid: int) -> Voucher:
+    v = ctx.db.get(Voucher, vid)
+    if not v or v.org_id != ctx.org.id:
+        raise HTTPException(404, "Voucher not found")
+    return v
+
+
+@router.get("/vouchers", response_model=list[VoucherOut])
+def list_vouchers(kind: Literal["payment", "receipt", "contra"] | None = None, ctx: OrgCtx = Depends(viewer)):
+    return [voucher_out(v) for v in vch.list_vouchers(ctx.db, ctx.org, kind)]
+
+
+@router.post("/vouchers", response_model=VoucherOut, status_code=201)
+def create_voucher(body: VoucherIn, ctx: OrgCtx = Depends(accountant)):
+    v = vch.create_voucher(ctx.db, ctx.org, body.model_dump(), ctx.user.id)
+    ctx.db.commit()
+    ctx.db.refresh(v)
+    return voucher_out(v)
+
+
+@router.get("/vouchers/{vid}", response_model=VoucherOut)
+def get_voucher(vid: int, ctx: OrgCtx = Depends(viewer)):
+    return voucher_out(_voucher(ctx, vid))
+
+
+@router.post("/vouchers/{vid}/void", response_model=VoucherOut)
+def void_voucher(vid: int, ctx: OrgCtx = Depends(accountant)):
+    v = vch.void_voucher(ctx.db, ctx.org, _voucher(ctx, vid), ctx.user.id)
+    ctx.db.commit()
+    ctx.db.refresh(v)
+    return voucher_out(v)
 
 
 # ---------------- invoices, bills, credit/debit notes, quotes ----------------

@@ -93,6 +93,8 @@ dialog { max-width: min(680px, 95vw); }
   .doc-head { gap: 1rem; }
   dialog { min-width: 0; width: 95vw; }
 }
+.signs { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3.5rem; }
+.signs div { flex: 1; border-top: 1px solid var(--ink); padding-top: .35rem; text-align: center; font-size: .85rem; }
 button.wa { background: #1c7c43; border-color: #1c7c43; color: #fff; }
 main.public { margin: 0 auto; max-width: 900px; padding: 1rem; }
 .lang-switch { background: none; color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: .3rem .6rem; cursor: pointer; }

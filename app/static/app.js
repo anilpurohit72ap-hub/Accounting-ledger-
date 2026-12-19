@@ -120,7 +120,7 @@ const NAV = [
   ["dashboard", "Dashboard"],
   ["#Sales"], ["invoices", "Invoices"], ["quotes", "Quotes"], ["credit-notes", "Credit notes"], ["recurring", "Recurring"],
   ["#Purchases"], ["bills", "Bills"], ["debit-notes", "Debit notes"],
-  ["#Business"], ["items", "Products & services"], ["banking", "Banking"], ["contacts", "Customers & vendors"],
+  ["#Business"], ["items", "Products & services"], ["stock", "Stock"], ["vouchers", "Vouchers"], ["banking", "Banking"], ["contacts", "Customers & vendors"],
   ["#Accounting"], ["accounts", "Chart of accounts"], ["journals", "Journal entries"], ["reports", "Reports"], ["settings", "Settings"],
 ];
 function shell(active, html) {
@@ -714,8 +714,8 @@ async function viewItems() {
     </tbody></table></div>` : `<div class="panel empty">No items yet.</div>`}`);
 }
 
-async function viewItemForm(id) {
-  const it = id ? await api(`/items/${id}`) : { kind: "service", is_active: true };
+async function viewItemForm(id, params = new URLSearchParams()) {
+  const it = id ? await api(`/items/${id}`) : { kind: params.get("kind") === "inventory" ? "inventory" : "service", is_active: true };
   const IN = S.org.country === "IN";
   const acc = (types, sel) => `<option value="">Default</option>` + S.accounts.filter((a) => a.is_active && types.includes(a.type) && !["bank", "receivable", "payable", "tax", "inventory"].includes(a.subtype)).map((a) => opt(a.id, `${a.code} ${a.name}`, sel)).join("");
   const moves = id && it.kind === "inventory" ? await api(`/items/${id}/movements`) : [];
@@ -961,6 +961,138 @@ async function viewAccounts() {
 }
 
 // ---------- journals ----------
+// ---------- vouchers: payment, receipt, contra (money in or out without an invoice or bill) ----------
+const VK = {
+  payment: { one: "Payment voucher", cash: "Paid from", party: "Paid to", lines: "Paid for", prefix: "PV" },
+  receipt: { one: "Receipt voucher", cash: "Received into", party: "Received from", lines: "Received for", prefix: "RV" },
+  contra: { one: "Contra voucher", cash: "From", party: "", lines: "To", prefix: "CV" },
+};
+const METHODS = ["Cash", "UPI", "Bank transfer", "Cheque", "Card"];
+async function viewVouchers(kind) {
+  const rows = await api(`/vouchers${kind ? `?kind=${kind}` : ""}`);
+  shell("vouchers", `<div class="toolbar"><h1 class="grow" style="margin:0">Vouchers</h1>
+      ${canWrite() ? Object.entries(VK).map(([k, v]) => `<button class="${k === "payment" ? "primary" : ""}" data-go="#/vouchers/new?kind=${k}">+ ${v.one}</button>`).join("") : ""}</div>
+    <div class="tabs">${["", "payment", "receipt", "contra"].map((t) => `<a href="#/vouchers${t ? `?kind=${t}` : ""}" class="${(kind || "") === t ? "active" : ""}">${t ? VK[t].one : "all"}</a>`).join("")}</div>
+    <p class="muted">Money paid or received without a bill or invoice: rent, electricity, wages, advances, cash deposited in the bank. For a supplier's bill use <a href="#/bills">Bills</a>; for a sale use <a href="#/invoices">Invoices</a>.</p>
+    ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Number</th><th>Date</th><th>Type</th><th>Party / particulars</th><th>Cash / bank</th><th>Status</th><th class="num">Amount</th></tr></thead><tbody>
+      ${rows.map((v) => `<tr class="click" data-go="#/vouchers/${v.id}"><td>${esc(v.number)}</td><td>${esc(v.date)}</td><td>${esc(VK[v.kind].one)}</td>
+        <td>${esc(v.contact_name || v.lines.map((l) => l.account_name).join(", "))}</td><td>${esc(v.cash_account_name)}</td>
+        <td><span class="badge ${v.status === "void" ? "void" : "paid"}">${esc(v.status)}</span></td><td class="num">${money(v.amount)}</td></tr>`).join("")}
+    </tbody></table></div>` : `<div class="panel empty">Nothing here yet.</div>`}`);
+}
+async function viewVoucherForm(kind) {
+  kind = VK[kind] ? kind : "payment";
+  const k = VK[kind];
+  await refreshAccounts();
+  const contacts = kind === "contra" ? [] : await api("/contacts");
+  const cashAccts = banks();
+  if (!cashAccts.length) { shell("vouchers", `<div class="panel empty">Add a cash or bank account in the <a href="#/accounts">chart of accounts</a> first.</div>`); return; }
+  const order = kind === "receipt" ? ["income", "liability", "asset", "equity", "expense"] : ["expense", "asset", "liability", "equity", "income"];
+  const lineAccts = kind === "contra" ? cashAccts
+    : S.accounts.filter((a) => a.is_active && a.subtype !== "bank").sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || a.code.localeCompare(b.code, undefined, { numeric: true }));
+  const typeName = { expense: "Expenses", income: "Income", asset: "Assets", liability: "Liabilities", equity: "Capital" };
+  const acctOptions = (sel) => kind === "contra"
+    ? cashAccts.map((a) => opt(a.id, `${a.code} ${a.name}`, sel)).join("")
+    : order.map((t) => { const g = lineAccts.filter((a) => a.type === t); return g.length ? `<optgroup label="${typeName[t]}">${g.map((a) => opt(a.id, `${a.code} ${a.name}`, sel)).join("")}</optgroup>` : ""; }).join("");
+  const lineRow = () => `<tr><td><select name="account_id" required>${kind === "contra" ? "" : `<option value="">Choose…</option>`}${acctOptions()}</select></td><td><input name="description" placeholder="e.g. December rent"></td>
+    <td><input name="amount" type="number" step="0.01" min="0.01" required></td>${kind === "contra" ? "" : `<td><button type="button" class="link" data-rm>Remove line</button></td>`}</tr>`;
+  shell("vouchers", `<div class="toolbar no-print"><a href="#/vouchers">← Vouchers</a></div>
+    <h1>New ${k.one.toLowerCase()}</h1>
+    <div class="tabs">${Object.entries(VK).map(([t, v]) => `<a href="#/vouchers/new?kind=${t}" class="${t === kind ? "active" : ""}">${v.one}</a>`).join("")}</div>
+    <form id="f"><div class="panel"><div class="grid">
+      <div><label>Date</label><input type="date" name="date" value="${today()}" required></div>
+      <div><label>${k.cash}</label><select name="cash_account_id" id="cashAcct">${cashAccts.map((a) => opt(a.id, a.name)).join("")}</select></div>
+      ${kind === "contra" ? "" : `<div><label>${k.party} (optional)</label><select name="contact_id" id="party"><option value="">None</option>${contacts.map((c) => opt(c.id, c.name)).join("")}</select></div>`}
+      <div><label>Mode</label><select name="method">${METHODS.map((m) => opt(m, m)).join("")}</select></div>
+      <div><label>Cheque / UTR / reference</label><input name="reference" maxlength="100"></div>
+    </div></div>
+    <div class="panel"><h2 style="margin-top:0">${k.lines}</h2>
+      <div class="table-wrap"><table class="lines"><thead><tr><th>Account</th><th>Description</th><th>Amount</th>${kind === "contra" ? "" : "<th></th>"}</tr></thead><tbody id="vl">${lineRow()}</tbody></table></div>
+      ${kind === "contra" ? "" : `<button type="button" id="addLine">+ Add line</button>`}
+      <div class="totals"><div class="grand"><span>Total</span><span id="tot">${money(0)}</span></div></div>
+      ${kind === "payment" ? `<p class="muted">Advance to a supplier: choose <b>Trade Payables</b> (or Accounts Payable) and pick the supplier above. Paying a supplier's bill? Open the bill and use <b>Record payment</b> instead.</p>` : ""}
+      ${kind === "receipt" ? `<p class="muted">Advance from a customer: choose <b>Trade Receivables</b> (or Accounts Receivable) and pick the customer above. Money for an invoice? Open the invoice and use <b>Record receipt</b> instead.</p>` : ""}
+      ${kind === "contra" ? `<p class="muted">Cash deposited in the bank: From = Cash, To = Bank. Cash withdrawn: From = Bank, To = Cash.</p>` : ""}
+    </div>
+    <div class="panel"><label>Narration</label><textarea name="narration" maxlength="2000"></textarea></div>
+    <div class="toolbar"><button class="primary">Save voucher</button><a href="#/vouchers">Cancel</a></div></form>`);
+  const tbody = document.getElementById("vl");
+  const recalc = () => { document.getElementById("tot").textContent = money([...tbody.querySelectorAll("[name=amount]")].reduce((s, i) => s + num(i.value), 0)); };
+  tbody.oninput = recalc;
+  tbody.onclick = (e) => { if (e.target.closest("[data-rm]") && tbody.rows.length > 1) { e.target.closest("tr").remove(); recalc(); } };
+  const add = document.getElementById("addLine");
+  if (add) add.onclick = () => tbody.insertAdjacentHTML("beforeend", lineRow());
+  if (kind === "contra") {  // default: cash → bank
+    const from = document.getElementById("cashAcct"), to = tbody.querySelector("[name=account_id]");
+    const other = cashAccts.find((a) => String(a.id) !== from.value);
+    if (other) to.value = other.id;
+  }
+  document.getElementById("f").onsubmit = run(async (e) => {
+    e.preventDefault();
+    const f = formData(e.target);
+    const lines = [...tbody.rows].map((r) => ({ account_id: Number(r.querySelector("[name=account_id]").value), amount: r.querySelector("[name=amount]").value, description: r.querySelector("[name=description]").value || null }));
+    const v = await api("/vouchers", { method: "POST", body: { kind, date: f.date, cash_account_id: Number(f.cash_account_id), contact_id: f.contact_id ? Number(f.contact_id) : null, method: f.method, reference: f.reference, narration: f.narration, lines } });
+    toast(`${v.number} saved`);
+    go(`#/vouchers/${v.id}`);
+  });
+}
+async function viewVoucher(id) {
+  const v = await api(`/vouchers/${id}`);
+  const k = VK[v.kind], o = S.org;
+  const addr = [o.address, [o.city, stateName(o.country, o.state_code), o.postal_code].filter(Boolean).join(", ")].filter(Boolean).join("\n");
+  shell("vouchers", `<div class="toolbar no-print"><a href="#/vouchers">← Vouchers</a><span class="grow"></span>
+      ${canWrite() && v.status !== "void" ? `<button class="danger" id="void">Void</button>` : ""}
+      ${canWrite() ? `<button data-go="#/vouchers/new?kind=${v.kind}">+ ${k.one}</button>` : ""}
+      <button data-act="print">Print / PDF</button></div>
+    <div class="panel doc">
+      <div class="doc-head">
+        <div><h1 style="margin-bottom:.25rem">${k.one}</h1>${v.status === "void" ? `<span class="badge void">void</span>` : ""}
+          <div class="who" style="margin-top:.75rem"><b>${esc(o.name)}</b>
+${esc(addr)}${o.tax_id ? `\n${o.country === "IN" ? "GSTIN" : "Tax ID"}: ${esc(o.tax_id)}` : ""}</div></div>
+        <div><table style="width:auto">
+          <tr><td class="muted">Number</td><td><b>${esc(v.number)}</b></td></tr>
+          <tr><td class="muted">Date</td><td>${esc(v.date)}</td></tr>
+          ${v.contact_name ? `<tr><td class="muted">${k.party}</td><td><b>${esc(v.contact_name)}</b></td></tr>` : ""}
+          <tr><td class="muted">${k.cash}</td><td>${esc(v.cash_account_name)}</td></tr>
+          ${v.method ? `<tr><td class="muted">Mode</td><td>${esc(v.method)}</td></tr>` : ""}
+          ${v.reference ? `<tr><td class="muted">Reference</td><td>${esc(v.reference)}</td></tr>` : ""}
+        </table></div>
+      </div>
+      <div class="table-wrap"><table style="margin-top:1rem"><thead><tr><th>Particulars</th><th class="num">Amount</th></tr></thead><tbody>
+        ${v.lines.map((l) => `<tr><td>${v.kind === "contra" ? "To " : ""}${esc(l.account_name)}${l.description ? `<br><span class="muted">${esc(l.description)}</span>` : ""}</td><td class="num">${money(l.amount)}</td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="totals"><div class="grand"><span>Total</span><span>${money(v.amount)}</span></div></div>
+      <p class="muted" style="text-align:right;margin:.25rem 0 0"><i>${esc(amountInWords(v.amount, o.base_currency))}</i></p>
+      ${v.narration ? `<p class="who" style="margin-top:1rem"><b>Narration:</b> ${esc(v.narration)}</p>` : ""}
+      <div class="signs"><div>Prepared by</div><div>${v.kind === "payment" ? "Receiver's signature" : v.kind === "receipt" ? "Paid by" : "Checked by"}</div><div>Authorised signatory</div></div>
+    </div>
+    ${v.journal_entry_id ? `<p class="muted no-print">Journal entry: <a href="#/journals/${v.journal_entry_id}">view posting</a></p>` : ""}`);
+  const vb = document.getElementById("void");
+  if (vb) vb.onclick = run(async () => {
+    if (!confirm(`Void ${v.number}? A reversing journal entry will be posted.`)) return;
+    await api(`/vouchers/${v.id}/void`, { method: "POST" }); toast("Voided"); viewVoucher(id);
+  });
+}
+
+// ---------- stock ----------
+async function viewStock() {
+  const r = await api("/reports/stock");
+  const low = r.rows.filter((x) => x.reorder);
+  shell("stock", `<div class="toolbar"><h1 class="grow" style="margin:0">Stock</h1>
+      ${canWrite() ? `<button class="primary" data-go="#/items/new?kind=inventory">New stock item</button>` : ""}<button data-act="print">Print / PDF</button></div>
+    <div class="cards">
+      <div class="card"><div class="label">Stock value</div><div class="value">${money(r.total_value)}</div></div>
+      <div class="card"><div class="label">Stock items</div><div class="value">${r.rows.length}</div></div>
+      <div class="card"><div class="label">Low stock</div><div class="value ${low.length ? "neg" : ""}">${low.length}</div></div>
+    </div>
+    ${r.rows.length ? `<div class="table-wrap"><table><thead><tr><th>Item</th><th>SKU</th><th class="num">On hand</th><th class="num">Avg cost</th><th class="num">Value</th><th></th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr class="click" data-go="#/items/${x.item_id}"><td>${esc(x.name)}</td><td>${esc(x.sku || "")}</td><td class="num ${x.reorder ? "neg" : ""}">${esc(num(x.qty))} ${esc(x.unit || "")}</td><td class="num">${money(x.avg_cost)}</td><td class="num">${money(x.value)}</td><td>${x.reorder ? `<span class="badge overdue">reorder</span>` : ""}</td></tr>`).join("")}
+      <tr class="total"><td colspan="4">Total stock value</td><td class="num">${money(r.total_value)}</td><td></td></tr>
+    </tbody></table></div>
+    <p class="muted no-print">Tap an item to see its movements or use <b>Adjust stock</b>. Stock goes up with bills and down with invoices when you pick the item on the line.</p>`
+    : `<div class="panel empty"><p>No stock items yet.</p><p class="muted">Add an item with type <b>Stock item (track quantity)</b>, then enter its opening stock with <b>Adjust stock</b>. Pick the item on invoices and bills and the stock updates itself.</p></div>`}`);
+}
+
 async function viewJournals() {
   const rows = await api("/journals?limit=200");
   shell("journals", `<div class="toolbar"><h1 class="grow" style="margin:0">Journal entries</h1>${canWrite() ? `<button class="primary" data-go="#/journals/new">New journal entry</button>` : ""}</div>
@@ -977,7 +1109,7 @@ async function viewJournal(id) {
       ${canWrite() && reversible ? `<button class="danger" id="rev">Reverse</button>` : ""}</div>
     <div class="panel"><h1>${esc(j.number)}</h1><p>${esc(j.date)} · ${esc(j.memo || "")} · <span class="badge">${esc(j.source_type)}</span>
       ${j.currency !== S.org.base_currency ? ` · ${esc(j.currency)} @ ${esc(j.exchange_rate)}` : ""}
-      ${j.reverses_id ? ` · reverses <a href="#/journals/${j.reverses_id}">entry</a>` : ""}${j.reversed_by_id ? ` · reversed by <a href="#/journals/${j.reversed_by_id}">entry</a>` : ""}</p>
+      ${j.source_type === "voucher" && j.source_id ? ` · <a href="#/vouchers/${j.source_id}">open voucher</a>` : ""}${j.reverses_id ? ` · reverses <a href="#/journals/${j.reverses_id}">entry</a>` : ""}${j.reversed_by_id ? ` · reversed by <a href="#/journals/${j.reversed_by_id}">entry</a>` : ""}</p>
     <div class="table-wrap"><table><thead><tr><th>Account</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead><tbody>
       ${j.lines.map((l) => `<tr><td>${esc(l.account_code)} ${esc(l.account_name)}</td><td>${esc(l.description || "")}</td><td class="num">${num(l.debit) ? money(l.debit) : ""}</td><td class="num">${num(l.credit) ? money(l.credit) : ""}</td></tr>`).join("")}
       <tr class="total"><td colspan="2">Total</td><td class="num">${money(dr)}</td><td class="num">${money(cr)}</td></tr></tbody></table></div></div>`);
@@ -1380,7 +1512,9 @@ async function route() {
       return await viewDocList(section, params.get("status"));
     }
     switch (section) {
-      case "items": return id === "new" ? await viewItemForm() : id ? await viewItemForm(id) : await viewItems();
+      case "items": return id === "new" ? await viewItemForm(null, params) : id ? await viewItemForm(id) : await viewItems();
+      case "stock": return await viewStock();
+      case "vouchers": return id === "new" ? await viewVoucherForm(params.get("kind")) : id ? await viewVoucher(id) : await viewVouchers(params.get("kind"));
       case "recurring": return id === "new" ? await viewRecurringForm() : id ? await viewRecurringForm(id) : await viewRecurring();
       case "banking": return await viewBanking(params);
       case "contacts":

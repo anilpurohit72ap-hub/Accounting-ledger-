@@ -60,6 +60,10 @@ class Organization(Base):
     seq_credit_note: Mapped[int] = mapped_column(Integer, default=1)
     seq_debit_note: Mapped[int] = mapped_column(Integer, default=1)
     seq_quote: Mapped[int] = mapped_column(Integer, default=1)
+    # payment, receipt and contra vouchers (PV-, RV-, CV-)
+    seq_pv: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    seq_rv: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    seq_cv: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     city: Mapped[str | None] = mapped_column(String(100))
     postal_code: Mapped[str | None] = mapped_column(String(20))
     email: Mapped[str | None] = mapped_column(String(255))
@@ -430,3 +434,42 @@ class PaymentLink(Base):
     payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Voucher(Base):
+    """Money paid or received without an invoice or bill (Tally-style vouchers).
+    payment: cash/bank account is credited, each line debited (expenses, advances to suppliers).
+    receipt: cash/bank account is debited, each line credited (other income, advances from customers).
+    contra:  money moved between cash and bank; one line, the account it goes to."""
+    __tablename__ = "vouchers"
+    __table_args__ = (UniqueConstraint("org_id", "number"), Index("ix_vouchers_org_date", "org_id", "date"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(10))  # payment | receipt | contra
+    number: Mapped[str] = mapped_column(String(30))
+    date: Mapped[date] = mapped_column(Date)
+    contact_id: Mapped[int | None] = mapped_column(ForeignKey("contacts.id"))
+    cash_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    amount: Mapped[int] = mapped_column(BigInteger)  # base currency, minor units
+    method: Mapped[str | None] = mapped_column(String(30))
+    reference: Mapped[str | None] = mapped_column(String(100))
+    narration: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), default="posted")  # posted | void
+    journal_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    contact: Mapped[Contact | None] = relationship()
+    cash_account: Mapped[Account] = relationship()
+    lines: Mapped[list["VoucherLine"]] = relationship(
+        back_populates="voucher", cascade="all, delete-orphan", order_by="VoucherLine.id")
+
+
+class VoucherLine(Base):
+    __tablename__ = "voucher_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    voucher_id: Mapped[int] = mapped_column(ForeignKey("vouchers.id", ondelete="CASCADE"), index=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    amount: Mapped[int] = mapped_column(BigInteger)
+    description: Mapped[str | None] = mapped_column(Text)
+    voucher: Mapped[Voucher] = relationship(back_populates="lines")
+    account: Mapped[Account] = relationship()

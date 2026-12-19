@@ -134,7 +134,7 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 
 
 def create_app(create_tables: bool = True) -> FastAPI:
-    app = FastAPI(title="Ledger - Small Business Accounting", version="0.5.0", lifespan=lifespan,
+    app = FastAPI(title="Ledger - Small Business Accounting", version="0.6.0", lifespan=lifespan,
                   description="Double-entry accounting for small businesses in the US and India.")
 
     if create_tables:
