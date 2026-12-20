@@ -55,6 +55,10 @@ docker compose -f docker-compose.droplet.yml up -d --build
 CRON="30 2 * * * $DIR/deploy/backup.sh"
 { crontab -l 2>/dev/null | grep -vF "$DIR/deploy/backup.sh" || true; echo "$CRON"; } | crontab -
 
+# 7. Nightly auto-update from GitHub at 03:15 India time (saves the database first, rolls back if
+#    the new version does not start). Turn off with: deploy/auto-update.sh --uninstall
+"$DIR/deploy/auto-update.sh" --install
+
 cat > /root/LEDGER.txt <<EOF
 Ledger is running at:  https://$DOMAIN
 Health check:          https://$DOMAIN/api/health   (should show {"status":"ok"})
@@ -64,7 +68,9 @@ Settings and secrets:  $DIR/deploy/.env
   -> Never change SECRET_KEY or POSTGRES_PASSWORD once there is data.
 
 Backups (daily 02:30, kept 14 days): $DIR/deploy/backups/
-Update to a new version:  cd $DIR && git pull && cd deploy && ./backup.sh && docker compose -f docker-compose.droplet.yml up -d --build
+Auto-update:              every night at 03:15 India time. Status: $DIR/deploy/auto-update.sh --status
+Update right now:         $DIR/deploy/auto-update.sh
+Manual update:            cd $DIR && git pull && cd deploy && ./backup.sh && docker compose -f docker-compose.droplet.yml up -d --build
 App logs:                 cd $DIR/deploy && docker compose -f docker-compose.droplet.yml logs -f app
 EOF
 chmod 600 /root/LEDGER.txt

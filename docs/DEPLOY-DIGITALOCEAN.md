@@ -155,6 +155,27 @@ cd /root/ledger && git pull && cd deploy && docker compose -f docker-compose.dro
 Database changes are applied automatically when the app starts. Take a backup first
 (`./backup.sh`).
 
+**Automatic updates (recommended).** Servers set up with `droplet-setup.sh` after December 2026 do
+this already. On an older server, run once (it also updates now):
+
+```bash
+cd /root/ledger && git pull && cd deploy && ./backup.sh && docker compose -f docker-compose.droplet.yml up -d --build && ./auto-update.sh --install
+```
+
+Every night at 03:15 India time (21:45 UTC) `deploy/auto-update.sh` checks GitHub. When there is a
+new version it saves a copy of the database (`backups/pre-update-*.dump`, kept 14 days), installs
+the new code and checks that the app answers. If it does not, it puts back the old code **and**
+the saved database, and skips that version until a newer one appears. It never touches `.env`, and
+it refuses to update if files on the server were edited by hand.
+
+- See what happened: `/root/ledger/deploy/auto-update.sh --status` (log: `/var/log/ledger-update.log`)
+- Update right now: `/root/ledger/deploy/auto-update.sh`
+- Turn it off: `/root/ledger/deploy/auto-update.sh --uninstall`
+
+From a phone: the DigitalOcean web console may not accept typing on phones. Use an SSH app such as
+Termius (free): host = the Droplet's IP, user `root`, the root password (Droplet → Access → Reset
+root password, if you do not have it), then paste the command.
+
 **Useful commands**
 - See app logs: `docker compose -f docker-compose.droplet.yml logs -f app`
 - Restart: `docker compose -f docker-compose.droplet.yml restart`
